@@ -1,7 +1,11 @@
 import { mountUpdates } from "./updates";
+import { mountRtxVideoSettings } from "./rtxVideo";
 import { mountPlayerFeatures } from "./playerFeatures";
 import type { FeatureRoom } from "../shared/playerFeatures";
 import { mountIptv } from "./iptv";
+import type { IptvIdentity, IptvPlayableIdentity } from "../shared/iptv";
+import { mountSportsHub } from "./sportsHub";
+import type { SportsCandidateInput } from "../shared/sports";
 import { mountIptvMiniGuide } from "./iptvMiniGuide";
 import { mountYouTubeSettings } from "./youtubeSettings";
 import { isEditableTarget, restoreVisibleFocus, trapDialogFocus } from "./focus";
@@ -14,6 +18,7 @@ import type {
   DownloadStorageSummary,
   DownloadSummary,
   ImageKind,
+  LiveTvCurrentRecording,
   LibrarySummary,
   LiveTvGuide,
   LiveTvProgram,
@@ -51,7 +56,9 @@ import {
   formatBufferAhead,
   formatPlaybackRate,
   formatPlaybackTime,
+  liveDelayLabel,
   playbackPhasePresentation,
+  playerTimelineBounds,
   safeTimelineValue,
   sourceKindLabel,
   timelineTicks,
@@ -90,7 +97,7 @@ const DOWNLOADED_LIBRARY: LibrarySummary = {
   name: "Downloaded",
   collectionType: "downloaded",
 };
-type Route = "home" | "library" | "search" | "details" | "watch-parties" | "live-tv" | "downloads" | "iptv";
+type Route = "home" | "library" | "search" | "details" | "watch-parties" | "live-tv" | "downloads" | "iptv" | "sports";
 type LiveTvTab = "guide" | "recordings" | "scheduled";
 type MediaRow = {
   title: string;
@@ -151,6 +158,7 @@ const detailsView = byId<HTMLElement>("detailsView");
 const watchPartiesView = byId<HTMLElement>("watchPartiesView");
 mountPlayerFeatures(watchPartiesView);
 const liveTvView = byId<HTMLElement>("liveTvView");
+const sportsView = byId<HTMLElement>("sportsView");
 const downloadsView = byId<HTMLElement>("downloadsView");
 const liveTvStatus = byId<HTMLElement>("liveTvStatus");
 const liveTvContent = byId<HTMLElement>("liveTvContent");
@@ -311,6 +319,8 @@ const playerControls = byId<HTMLElement>("playerControls");
 const playerLiveControls = byId<HTMLElement>("playerLiveControls");
 const playerPreviousChannelButton = byId<HTMLButtonElement>("playerPreviousChannelButton");
 const playerGoLiveButton = byId<HTMLButtonElement>("playerGoLiveButton");
+const playerRecordLiveButton = byId<HTMLButtonElement>("playerRecordLiveButton");
+const playerRecordLiveLabel = byId<HTMLElement>("playerRecordLiveLabel");
 const playerMiniGuideButton = byId<HTMLButtonElement>("playerMiniGuideButton");
 const playerLastChannelButton = byId<HTMLButtonElement>("playerLastChannelButton");
 const playerNextChannelButton = byId<HTMLButtonElement>("playerNextChannelButton");
@@ -339,6 +349,7 @@ const playerSettingsRateSelect = byId<HTMLSelectElement>("playerSettingsRateSele
 const playerSettingsAudioSelect = byId<HTMLSelectElement>("playerSettingsAudioSelect");
 const playerSettingsSubtitleSelect = byId<HTMLSelectElement>("playerSettingsSubtitleSelect");
 const playerAdapterSelect = byId<HTMLSelectElement>("playerAdapterSelect");
+const rtxVideoSettings = mountRtxVideoSettings();
 const playerAdapterSelectSetting = byId<HTMLElement>("playerAdapterSelectSetting");
 const playerAdapterFixed = byId<HTMLElement>("playerAdapterFixed");
 const playerAdapterStatus = byId<HTMLElement>("playerAdapterStatus");
@@ -617,6 +628,7 @@ let trickplaySpriteTimer: ReturnType<typeof setTimeout> | null = null;
 let trickplaySpriteRequestId = 0;
 let trickplaySpriteUrls = new Map<number, string>();
 let previewTargetTicks = 0;
+let liveTimelineDrag: { playbackId: string; bounds: ReturnType<typeof playerTimelineBounds> } | null = null;
 let previewHovering = false;
 let previewFocused = false;
 let previewPendingUrl = "";
@@ -643,6 +655,12 @@ let miniGuideQuery = "";
 let liveTvGuideRenderGeneration = 0;
 let pendingGuideTarget: { programId: string; channelId: string; timeMs: number } | null = null;
 const liveTvRecordedProgramIds = new Set<string>();
+let pendingLiveRecording = false;
+let playerLiveRecording: (LiveTvCurrentRecording & { channelId: string }) | null = null;
+let iptvRecordingFile: string | null = null;
+let iptvRecordingPending = false;
+let iptvRecordingIdentity: IptvPlayableIdentity | null = null;
+const iptvTunerBusyMessage = "Stop the recording before tuning to another IPTV stream.";
 
 const CATALOG_REFRESH_INTERVAL_MS = 60_000;
 
@@ -940,6 +958,7 @@ function metadataParts(item: MediaItem): string[] {
 
 function showLogin(message = ""): void {
   iptvPanel.setVisible(false);
+  sportsPanel.setVisible(false);
   loginView.classList.remove("is-hidden");
   mainView.classList.add("is-hidden");
   playerView.classList.add("is-hidden");
@@ -952,7 +971,7 @@ function showMain(): void {
   for (const button of [navHomeButton, navLiveTvButton, navDownloadsButton, navWatchPartiesButton, navCompanionButton,
     mobileHomeButton, mobileSearchButton, mobileLibraryButton, mobileLiveTvButton, mobileWatchPartiesButton]) button.disabled = !authenticated;
   for (const button of playerView.querySelectorAll<HTMLButtonElement>("[data-player-route]")) {
-    button.disabled = !authenticated && !["iptv", "now-playing"].includes(button.dataset.playerRoute ?? "");
+    button.disabled = !authenticated && !["iptv", "sports", "now-playing"].includes(button.dataset.playerRoute ?? "");
   }
   byId<HTMLButtonElement>("jellyfinSignInButton").classList.toggle("is-hidden", authenticated);
   byId<HTMLButtonElement>("headerJellyfinSignInButton").classList.toggle("is-hidden", authenticated);
@@ -986,9 +1005,10 @@ function setRoute(route: Route, options: { preserveScroll?: boolean; scrollTop?:
     profileButton.setAttribute("aria-expanded", "false");
     closeLibraryFilterDrawer(false);
   }
-  const views = { home: homeView, library: libraryView, search: searchView, details: detailsView, "watch-parties": watchPartiesView, "live-tv": liveTvView, downloads: downloadsView, iptv: iptvPanel.element };
+  const views = { home: homeView, library: libraryView, search: searchView, details: detailsView, "watch-parties": watchPartiesView, "live-tv": liveTvView, downloads: downloadsView, iptv: iptvPanel.element, sports: sportsView };
   for (const [name, element] of Object.entries(views)) element.classList.toggle("is-hidden", name !== route);
   iptvPanel.setVisible(route === "iptv" && playerView.classList.contains("is-hidden") && !mainView.classList.contains("is-hidden"));
+  sportsPanel.setVisible(route === "sports" && playerView.classList.contains("is-hidden") && !mainView.classList.contains("is-hidden"));
   state.currentRoute = route;
   const nextWatchPartiesVisible = route === "watch-parties";
   if (nextWatchPartiesVisible !== watchPartiesVisible) {
@@ -1006,6 +1026,8 @@ function setRoute(route: Route, options: { preserveScroll?: boolean; scrollTop?:
   setButtonActive(navLiveTvButton, desktopRoute === "live-tv");
   setButtonActive(byId<HTMLButtonElement>("navIptvButton"), desktopRoute === "iptv");
   setButtonActive(byId<HTMLButtonElement>("mobileIptvButton"), desktopRoute === "iptv");
+  setButtonActive(byId<HTMLButtonElement>("navSportsButton"), desktopRoute === "sports");
+  setButtonActive(byId<HTMLButtonElement>("mobileSportsButton"), desktopRoute === "sports");
   setButtonActive(navDownloadsButton, desktopRoute === "downloads");
   setButtonActive(mobileHomeButton, desktopRoute === "home");
   setButtonActive(mobileSearchButton, desktopRoute === "search");
@@ -1597,7 +1619,7 @@ async function watchLive(channelId: string): Promise<void> {
 }
 
 async function changeLiveChannel(offset: number): Promise<void> {
-  if (playbackForPlayer()?.iptvIdentity) { iptvPanel.changeChannel(offset); return; }
+  if (playbackForPlayer()?.iptvIdentity?.contentType === "live") { iptvPanel.changeChannel(offset); return; }
   const channels = state.liveTvGuide?.channels || [];
   const currentId = state.playbackItem?.type === "TvChannel" ? state.playbackItem.id : "";
   const currentIndex = channels.findIndex((channel) => channel.id === currentId);
@@ -1837,7 +1859,7 @@ function renderPlayerMiniGuide(): void {
 }
 
 function togglePlayerMiniGuide(): void {
-  if (playbackForPlayer()?.iptvIdentity) {
+  if (playbackForPlayer()?.iptvIdentity?.contentType === "live") {
     if (!playerMiniGuide.classList.contains("is-hidden")) { closePlayerMiniGuide(true); return; }
     const channel = iptvPanel.currentChannel();
     if (!channel) return;
@@ -1941,6 +1963,66 @@ async function recordProgram(program: LiveTvProgram, series: boolean, options: {
     await refreshLiveTv(false);
   } catch (error) {
     showToast(errorMessage(error, "The recording could not be scheduled."));
+  }
+}
+
+function renderLiveRecordControl(playback: PlaybackState | null): void {
+  if (playback?.iptvIdentity?.contentType === "live") {
+    playerRecordLiveButton.classList.remove("is-hidden");
+    playerRecordLiveButton.disabled = !playback.playbackId || iptvRecordingPending;
+    playerRecordLiveButton.dataset.recording = String(Boolean(iptvRecordingFile));
+    playerRecordLiveLabel.textContent = iptvRecordingFile ? "Stop recording" : iptvRecordingPending ? "Starting recording…" : "Record";
+    playerRecordLiveButton.title = iptvRecordingFile ? `Recording ${iptvRecordingFile}` : "Save a local recording of this IPTV channel";
+    return;
+  }
+  const supported = playback?.contentKind === "live-tv" && !playback.iptvIdentity;
+  const now = Date.now();
+  const hasRecording = supported && (
+    (playerLiveRecording?.channelId === playback.itemId && Date.parse(playerLiveRecording.endUtc) > now)
+    || state.liveTvTimers.some((timer) => timer.channelId === playback.itemId && isCurrentProgram(timer, now)
+      && !["cancelled", "error", "completed"].includes(timer.status.toLowerCase()))
+  );
+  playerRecordLiveButton.classList.toggle("is-hidden", !supported);
+  playerRecordLiveButton.disabled = !playback?.playbackId || pendingLiveRecording || hasRecording;
+  playerRecordLiveButton.dataset.recording = String(hasRecording);
+  playerRecordLiveLabel.textContent = hasRecording ? "Recording on Jellyfin" : pendingLiveRecording ? "Scheduling…" : "Record";
+  playerRecordLiveButton.title = hasRecording ? "Manage this recording in Live TV → Scheduled" : "Record the program currently airing";
+}
+
+async function recordCurrentLiveProgram(): Promise<void> {
+  const playback = playbackForPlayer();
+  if (!playback?.playbackId || !playback.itemId || playback.contentKind !== "live-tv" || playback.iptvIdentity || pendingLiveRecording) return;
+  pendingLiveRecording = true;
+  renderLiveRecordControl(playback);
+  try {
+    const recording = await window.jellyfin.liveTv.recordCurrent({ playbackId: playback.playbackId });
+    playerLiveRecording = { ...recording, channelId: playback.itemId };
+    liveTvRecordedProgramIds.add(recording.programId);
+    showToast(recording.alreadyScheduled ? `“${recording.programName}” is already scheduled.` : `Recording “${recording.programName}” on Jellyfin.`);
+  } catch (error) {
+    showToast(errorMessage(error, "The live program could not be recorded."));
+  } finally {
+    pendingLiveRecording = false;
+    renderLiveRecordControl(playbackForPlayer());
+  }
+}
+
+async function changeIptvRecording(action: "start" | "stop", playbackId?: string): Promise<void> {
+  if (iptvRecordingPending) return;
+  if (action === "start") iptvRecordingIdentity = playbackForPlayer()?.iptvIdentity ?? null;
+  iptvRecordingPending = true;
+  iptvPanel.setRecording(iptvRecordingFile, true);
+  renderLiveRecordControl(playbackForPlayer());
+  try {
+    if (action === "stop") await window.iptv.stopRecording();
+    else if (playbackId) await window.iptv.startRecording({ playbackId });
+  } catch (error) {
+    showToast(errorMessage(error, action === "start" ? "The IPTV recording could not start." : "The IPTV recording could not stop."));
+  } finally {
+    iptvRecordingPending = false;
+    if (!iptvRecordingFile) iptvRecordingIdentity = null;
+    iptvPanel.setRecording(iptvRecordingFile, false);
+    renderPlayerState();
   }
 }
 
@@ -2462,6 +2544,8 @@ async function refreshLiveTv(showLoading = true, windowOverride?: { startUtc: st
       : [[], [], []] as [LiveTvRecording[], LiveTvTimer[], LiveTvSeriesTimer[]];
     if (requestId !== state.liveTvRequestId) return;
     state.liveTvGuide = guide; state.liveTvRecordings = recordings; state.liveTvTimers = timers; state.liveTvSeriesTimers = seriesTimers;
+    if (playerLiveRecording && !timers.some((timer) => timer.programId === playerLiveRecording?.programId)) playerLiveRecording = null;
+    renderLiveRecordControl(playbackForPlayer());
     renderLiveTv();
     if (!playerMiniGuide.classList.contains("is-hidden")) renderPlayerMiniGuide();
   } catch (error) {
@@ -4290,6 +4374,11 @@ function openIptv(): void {
   setRoute("iptv", { preserveScroll: state.currentRoute === "iptv" });
 }
 
+function openSports(): void {
+  showMain();
+  setRoute("sports", { preserveScroll: state.currentRoute === "sports" });
+}
+
 function selectableDownloadForItem(itemId: string): DownloadSummary | undefined {
   return state.downloads.find((download) => download.itemId === itemId
     && download.state === "downloaded"
@@ -5310,6 +5399,7 @@ function renderDownloads(): void {
 
 interface PlaybackPresentation {
   iptvIdentity?: import("../shared/iptv").IptvPlayableIdentity;
+  sportsCandidate?: SportsCandidateInput;
   item: MediaItem | null;
   itemId: string;
   resumeMode: "resume" | "start-over";
@@ -5359,6 +5449,16 @@ function schedulePlayerViewportSettled(): void {
   requestAnimationFrame(() => requestAnimationFrame(schedulePlayerViewport));
   setTimeout(() => void syncPlayerViewport(), 120);
 }
+
+// A DPI change can leave the CSS viewport unchanged, so ResizeObserver alone
+// misses moving between monitors. Re-arm for the new pixel ratio each time.
+function watchPlayerPixelRatio(): void {
+  window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+    schedulePlayerViewportSettled();
+    watchPlayerPixelRatio();
+  }, { once: true });
+}
+watchPlayerPixelRatio();
 
 function setTone(element: HTMLElement, tone: string): void {
   element.dataset.tone = tone;
@@ -5781,16 +5881,42 @@ function hideTimelinePreviewIfInactive(): void {
 
 function presentTimelinePreview(targetTicks: number, pointerX?: number): void {
   const playback = playbackForPlayer();
-  if (!playback || playback.durationTicks <= 0 || playback.contentKind === "live-tv") return;
-  previewTargetTicks = Math.max(0, Math.min(playback.durationTicks, targetTicks));
+  if (!playback) return;
+  const { start, end } = timelineBoundsForInput(playback);
+  if (end <= start) return;
+  previewTargetTicks = Math.max(start, Math.min(end, targetTicks));
   const bounds = playerTimelineTrack.getBoundingClientRect();
   const localX = pointerX === undefined
-    ? bounds.width * (previewTargetTicks / playback.durationTicks)
+    ? bounds.width * ((previewTargetTicks - start) / (end - start))
     : Math.max(0, Math.min(bounds.width, pointerX - bounds.left));
   playerTimelinePreview.style.setProperty("--preview-left", `${clampedPreviewLeft(localX, bounds.width, 180)}px`);
-  playerTimelinePreviewTime.textContent = formatPlaybackTime(previewTargetTicks);
+  playerTimelinePreviewTime.textContent = timelinePositionText(playback, previewTargetTicks, end);
   playerTimelinePreview.classList.remove("is-hidden");
-  scheduleTrickplaySprite();
+  if (playback.contentKind === "live-tv") playerTimelinePreviewImage.classList.add("is-hidden");
+  else scheduleTrickplaySprite();
+}
+
+function timelineBoundsForInput(playback: PlaybackState): ReturnType<typeof playerTimelineBounds> {
+  return liveTimelineDrag && liveTimelineDrag.playbackId === playback.playbackId
+    ? liveTimelineDrag.bounds
+    : playerTimelineBounds(playback);
+}
+
+function timelinePositionText(playback: PlaybackState | null, position: number, end: number): string {
+  if (playback?.contentKind !== "live-tv") return formatPlaybackTime(position);
+  const delay = liveDelayLabel(position, end);
+  return delay === "0:00" ? "Live" : delay;
+}
+
+function timelineAccessibleText(playback: PlaybackState | null, position: number, end: number): string {
+  if (playback?.contentKind === "live-tv") {
+    if (!playback.liveSeekRange) return "Building the live rewind buffer";
+    const delay = liveDelayLabel(position, end);
+    return delay === "0:00" ? "At the live edge" : `${delay.slice(1)} behind live`;
+  }
+  return playback?.seekableUntilTicks === null || playback?.seekableUntilTicks === undefined
+    ? formatPlaybackTime(position)
+    : `${formatPlaybackTime(position)}; available through ${formatPlaybackTime(playback.seekableUntilTicks)}`;
 }
 
 function scheduleTrickplaySprite(): void {
@@ -5868,33 +5994,42 @@ function renderPlayerState(forceStructure = false): void {
   playerFrameStatus.classList.toggle("is-active", phase.active);
 
   const livePlayback = state.playbackItem?.type === "TvChannel" || playback?.contentKind === "live-tv";
-  playerSourceBadge.textContent = livePlayback ? "LIVE" : sourceKindLabel(sourceKind);
+  const { start, end, seekEnd } = playerTimelineBounds(playback);
+  const positionTicks = playback?.positionTicks || 0;
+  const behindLive = livePlayback && end - positionTicks >= 3 * TICKS_PER_SECOND;
+  playerSourceBadge.textContent = livePlayback ? behindLive ? "BEHIND LIVE" : "LIVE" : sourceKindLabel(sourceKind);
   setTone(playerSourceBadge, sourceKind === "transcode" ? "amber" : sourceKind === "offline-local" ? "amber" : "violet");
   playerConnectionBadge.textContent = playback?.iptvIdentity ? "IPTV provider" : connection.label;
   setTone(playerConnectionBadge, connection.tone);
   playerSyncBadge.textContent = joinedParty ? `${joinedParty.name} · ${joinedParty.participantCount}` : "Solo";
   setTone(playerSyncBadge, joinedParty ? "blue" : "neutral");
 
-  const positionTicks = playback?.positionTicks || 0;
-  const durationTicks = playback?.durationTicks || 0;
-  const seekableUntilTicks = playback?.seekableUntilTicks ?? durationTicks;
-  const seekablePercent = durationTicks > 0 ? Math.max(0, Math.min(100, seekableUntilTicks / durationTicks * 100)) : 0;
-  if (playerTimeline.dataset.scrubbing !== "true") playerTimeline.value = String(safeTimelineValue(positionTicks, durationTicks));
-  playerTimeline.disabled = !playback?.seekable || durationTicks <= 0;
+  const durationTicks = end - start;
+  const seekablePercent = durationTicks > 0 ? Math.max(0, Math.min(100, (seekEnd - start) / durationTicks * 100)) : 0;
+  if (playerTimeline.dataset.scrubbing !== "true") {
+    playerTimeline.value = String(safeTimelineValue(positionTicks - start, durationTicks));
+    playerTimeline.setAttribute("aria-valuetext", timelineAccessibleText(playback, positionTicks, end));
+    playerCurrentTime.textContent = livePlayback ? liveDelayLabel(positionTicks, end) : formatPlaybackTime(positionTicks);
+  }
+  playerTimeline.disabled = !playback?.seekable || durationTicks <= 0 || !state.playbackId;
   playerTimeline.style.setProperty("--seekable-percent", `${seekablePercent}%`);
-  playerTimeline.setAttribute("aria-valuetext", playback?.seekableUntilTicks === null || playback?.seekableUntilTicks === undefined
-    ? formatPlaybackTime(positionTicks)
-    : `${formatPlaybackTime(positionTicks)}; available through ${formatPlaybackTime(seekableUntilTicks)}`);
-  playerTimeline.closest(".player-timeline-row")?.classList.toggle("is-hidden", livePlayback);
+  playerTimeline.setAttribute("aria-label", livePlayback ? "Live rewind buffer" : "Playback position");
   playerLiveControls.classList.toggle("is-hidden", !livePlayback);
+  playerGoLiveButton.disabled = !state.playbackId;
+  renderLiveRecordControl(playback);
   const previousChannel = iptvPanel.previousChannel();
-  playerLastChannelButton.classList.toggle("is-hidden", !playback?.iptvIdentity);
-  playerLastChannelButton.disabled = !previousChannel || playback?.phase === "resolving";
-  playerLastChannelButton.title = previousChannel ? `Back to ${previousChannel.name}` : "Watch another channel to enable Last channel";
+  const iptvTunerBusy = playback?.iptvIdentity?.contentType === "live" && Boolean(iptvRecordingIdentity);
+  playerPreviousChannelButton.disabled = iptvTunerBusy;
+  playerNextChannelButton.disabled = iptvTunerBusy;
+  playerPreviousChannelButton.title = iptvTunerBusy ? iptvTunerBusyMessage : "Previous channel";
+  playerNextChannelButton.title = iptvTunerBusy ? iptvTunerBusyMessage : "Next channel";
+  playerLastChannelButton.classList.toggle("is-hidden", playback?.iptvIdentity?.contentType !== "live");
+  playerLastChannelButton.disabled = iptvTunerBusy || !previousChannel || playback?.phase === "resolving";
+  playerLastChannelButton.title = iptvTunerBusy ? iptvTunerBusyMessage
+    : previousChannel ? `Back to ${previousChannel.name}` : "Watch another channel to enable Last channel";
   document.querySelector(".player-rate-control")?.classList.toggle("is-hidden", livePlayback);
-  playerCurrentTime.textContent = formatPlaybackTime(positionTicks);
-  playerDuration.textContent = playback?.fullscreen
-    ? `-${formatPlaybackTime(Math.max(0, durationTicks - positionTicks))}`
+  playerDuration.textContent = livePlayback ? "Live" : playback?.fullscreen
+    ? `-${formatPlaybackTime(Math.max(0, end - positionTicks))}`
     : formatPlaybackTime(durationTicks);
 
   const paused = replayAvailable || playback?.paused !== false;
@@ -5903,11 +6038,10 @@ function renderPlayerState(forceStructure = false): void {
   playerPlayPauseButton.title = replayAvailable ? "Replay" : paused ? "Play (Space or K)" : "Pause (Space or K)";
   playerPlayPauseButton.disabled = !replayAvailable
     && (!state.playbackId || !playback || ["resolving", "loading", "ended", "stopped", "error", "disconnected"].includes(playback.phase));
-  playerBack10Button.disabled = !state.playbackId || !playback?.seekable;
+  playerBack10Button.disabled = !state.playbackId || !playback?.seekable || (livePlayback && positionTicks <= start);
   playerForward10Button.disabled = !state.playbackId || !playback?.seekable
-    || (playback.seekableUntilTicks !== null && playback.positionTicks + 10 * TICKS_PER_SECOND > playback.seekableUntilTicks);
-  playerBack10Button.classList.toggle("is-hidden", livePlayback);
-  playerForward10Button.classList.toggle("is-hidden", livePlayback);
+    || (livePlayback ? positionTicks >= seekEnd - TICKS_PER_SECOND
+      : playback.seekableUntilTicks !== null && positionTicks + 10 * TICKS_PER_SECOND > seekEnd);
 
   const volume = Math.max(0, Math.min(100, Math.round(playback?.volume ?? (Number(playerVolume.value) || 100))));
   if (volume > 0) lastAudibleVolume = volume;
@@ -5991,6 +6125,11 @@ function renderSoloSessionPanel(): void {
     ...(diagnostics?.versionLabel ? [{ label: "Version", value: diagnostics.versionLabel }] : []),
     ...(diagnostics?.container ? [{ label: "Container", value: diagnostics.container.toUpperCase() }] : []),
     ...(diagnostics?.resolution ? [{ label: "Resolution", value: diagnostics.resolution }] : []),
+    ...(diagnostics?.outputWidth && diagnostics?.outputHeight
+      ? [{ label: "Output (SDR)", value: `${diagnostics.outputWidth}×${diagnostics.outputHeight}` }] : []),
+    ...(diagnostics?.presentationFps !== undefined && diagnostics.presentationFps !== null
+      ? [{ label: "FPS (presented)", value: String(diagnostics.presentationFps) }] : []),
+    ...(diagnostics?.resolutionFallbackReason ? [{ label: "Output fallback", value: diagnostics.resolutionFallbackReason, tone: "amber" }] : []),
     ...(diagnostics?.videoCodec ? [{ label: "Video", value: diagnostics.videoCodec.toUpperCase() }] : []),
     ...(diagnostics?.estimatedFps || diagnostics?.sourceFps ? [{ label: diagnostics.estimatedFps ? "FPS (estimated)" : "FPS (source)", value: String(diagnostics.estimatedFps ?? diagnostics.sourceFps) }] : []),
     ...(diagnostics?.audioCodec ? [{ label: "Audio", value: diagnostics.audioCodec.toUpperCase() }] : []),
@@ -6010,7 +6149,8 @@ function renderSoloSessionPanel(): void {
     ...(snapshot?.connection.serverVersion ? [{ label: "Server version", value: snapshot.connection.serverVersion }] : []),
     ...(formatPlaybackRate(diagnostics?.playbackRate) ? [{ label: "Playback rate", value: formatPlaybackRate(diagnostics?.playbackRate) as string }] : []),
     ...(diagnostics?.transcodeReason ? [{ label: "Transcode reason", value: diagnostics.transcodeReason, tone: "amber" }] : []),
-    ...(diagnostics?.videoOutput ? [{ label: "Video output", value: diagnostics.videoOutput === "d3d11" ? "D3D11" : "Software OpenGL" }] : []),
+    ...(diagnostics?.videoOutput ? [{ label: "Video output", value: diagnostics.videoOutput === "d3d11" ? "D3D11"
+      : diagnostics.videoOutput === "libmpv-opengl-angle" ? "OpenGL / ANGLE" : "Software OpenGL" }] : []),
     ...(diagnostics?.videoOutputHealthy !== undefined && diagnostics.videoOutputHealthy !== null
       ? [{ label: "Video output health", value: diagnostics.videoOutputHealthy ? "Ready" : "Unavailable", tone: diagnostics.videoOutputHealthy ? "green" : "amber" }]
       : []),
@@ -6273,6 +6413,7 @@ function closePlayerSettings(restoreFocus = true): void {
 }
 
 function openPlayerSettings(): void {
+  void rtxVideoSettings.refresh();
   closePlayerEpisodeBrowser(false);
   playerSettingsLastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : playerSettingsButton;
   playerSettingsMenu.classList.remove("is-hidden");
@@ -6481,16 +6622,25 @@ async function togglePlayerPaused(): Promise<void> {
 async function seekPlayerBy(seconds: number): Promise<void> {
   const playback = playbackForPlayer();
   if (!state.playbackId || !playback?.seekable) return;
-  const maximum = playback.seekableUntilTicks ?? (playback.durationTicks || Number.MAX_SAFE_INTEGER);
-  const positionTicks = Math.max(0, Math.min(maximum, playback.positionTicks + seconds * TICKS_PER_SECOND));
+  const { start, seekEnd } = playerTimelineBounds(playback);
+  const maximum = seekEnd || Number.MAX_SAFE_INTEGER;
+  const positionTicks = Math.max(start, Math.min(maximum, playback.positionTicks + seconds * TICKS_PER_SECOND));
   await applyPlaybackCommand(
     () => window.jellyfin.playback.seek({ playbackId: state.playbackId as string, positionTicks }),
     "Playback could not be seeked.",
   );
 }
 
+function canTuneIptv(identity?: IptvIdentity): boolean {
+  if (!iptvRecordingIdentity || (identity && identity.providerId === iptvRecordingIdentity.providerId
+    && identity.contentType === iptvRecordingIdentity.contentType && identity.itemId === iptvRecordingIdentity.itemId)) return true;
+  showToast(iptvTunerBusyMessage);
+  return false;
+}
+
 async function startPresentedPlayback(presentation: PlaybackPresentation): Promise<void> {
-  if (currentFeatureRoom && !presentation.iptvIdentity && !presentation.liveChannelId) {
+  if ((presentation.iptvIdentity || presentation.sportsCandidate) && !canTuneIptv(presentation.iptvIdentity)) return;
+  if (currentFeatureRoom && !presentation.iptvIdentity && !presentation.liveChannelId && !presentation.sportsCandidate) {
     try {
       await window.jellyfin.playerFeatures.command({
         operation: "watch-now", kind: "jellyfin", itemId: presentation.itemId,
@@ -6525,6 +6675,7 @@ async function startPresentedPlayback(presentation: PlaybackPresentation): Promi
   playerOverview.textContent = presentation.item?.overview || "";
   playerView.classList.remove("is-hidden");
   iptvPanel.setVisible(false);
+  sportsPanel.setVisible(false);
   document.body.classList.add("is-playing");
   setSessionPanelCollapsed(window.matchMedia("(max-width: 1120px)").matches);
   renderPlayerState();
@@ -6539,7 +6690,9 @@ async function startPresentedPlayback(presentation: PlaybackPresentation): Promi
 
   let resolved;
   try {
-    resolved = presentation.iptvIdentity
+    resolved = presentation.sportsCandidate
+      ? await window.sports.tune(presentation.sportsCandidate)
+      : presentation.iptvIdentity
       ? await window.iptv.play({ identity: presentation.iptvIdentity, resumeMode: "start-over" })
       : presentation.liveChannelId
       ? await window.jellyfin.playback.startLive({ channelId: presentation.liveChannelId })
@@ -6604,6 +6757,7 @@ async function presentExternallyStartedPlayback(playback: PlaybackState): Promis
   playerOverview.textContent = "";
   playerView.classList.remove("is-hidden");
   iptvPanel.setVisible(false);
+  sportsPanel.setVisible(false);
   document.body.classList.add("is-playing");
   setSessionPanelCollapsed(window.matchMedia("(max-width: 1120px)").matches);
   renderPlayerState();
@@ -6724,6 +6878,7 @@ async function closePlayer(): Promise<void> {
   playerView.classList.add("is-hidden");
   document.body.classList.remove("is-playing");
   iptvPanel.setVisible(state.currentRoute === "iptv" && !mainView.classList.contains("is-hidden"));
+  sportsPanel.setVisible(state.currentRoute === "sports" && !mainView.classList.contains("is-hidden"));
   state.playbackItem = null;
   state.playbackId = null;
   state.playbackSource = null;
@@ -7002,6 +7157,7 @@ function resetSignedInState(): void {
   state.liveTvProgramSearch = null;
   state.liveTvProgramSearchRequestId += 1;
   liveTvRecordedProgramIds.clear();
+  playerLiveRecording = null;
   state.currentRoute = "home";
   state.returnRoute = "home";
   state.returnScrollTop = 0;
@@ -7124,6 +7280,8 @@ function resetSignedInState(): void {
   playerNextCard.classList.add("is-hidden");
   playerTimeline.value = "0";
   playerTimeline.disabled = true;
+  liveTimelineDrag = null;
+  delete playerTimeline.dataset.scrubbing;
   playerTimeline.removeAttribute("aria-valuetext");
   playerCurrentTime.textContent = "0:00";
   playerDuration.textContent = "0:00";
@@ -7216,6 +7374,7 @@ serverUrlInput.addEventListener("input", renderDiscoveredServers);
 brandHomeButton.addEventListener("click", openHome);
 navHomeButton.addEventListener("click", openHome);
 for (const id of ["loginIptvButton", "navIptvButton", "mobileIptvButton"]) byId<HTMLButtonElement>(id).addEventListener("click", openIptv);
+for (const id of ["loginSportsButton", "navSportsButton", "mobileSportsButton"]) byId<HTMLButtonElement>(id).addEventListener("click", openSports);
 byId<HTMLButtonElement>("jellyfinSignInButton").addEventListener("click", () => showLogin());
 byId<HTMLButtonElement>("headerJellyfinSignInButton").addEventListener("click", () => showLogin());
 navLiveTvButton.addEventListener("click", () => { void openLiveTv(); });
@@ -7453,8 +7612,26 @@ liveTvChannelSearch.addEventListener("keydown", (event) => {
 playerPreviousChannelButton.addEventListener("click", () => { void changeLiveChannel(-1); });
 playerNextChannelButton.addEventListener("click", () => { void changeLiveChannel(1); });
 playerGoLiveButton.addEventListener("click", () => {
-  if (playbackForPlayer()?.iptvIdentity) { iptvPanel.goLive(); return; }
-  if (state.playbackItem?.type === "TvChannel") void watchLive(state.playbackItem.id);
+  const playback = playbackForPlayer();
+  if (!playback?.itemId || playback.contentKind !== "live-tv") return;
+  closePlayerMiniGuide();
+  if (playback.iptvIdentity?.contentType === "live") {
+    void startPresentedPlayback({
+      item: null,
+      itemId: playback.itemId,
+      iptvIdentity: playback.iptvIdentity,
+      resumeMode: "start-over",
+      title: playerTitle.textContent || "Live TV",
+      meta: playerMeta.textContent || "IPTV · Live",
+      failureMessage: "The live channel could not be restarted.",
+    });
+  } else void watchLive(playback.itemId);
+});
+playerRecordLiveButton.addEventListener("click", () => {
+  const playback = playbackForPlayer();
+  if (playback?.iptvIdentity?.contentType === "live" && playback.playbackId) {
+    void changeIptvRecording(iptvRecordingFile ? "stop" : "start", playback.playbackId);
+  } else void recordCurrentLiveProgram();
 });
 playerMiniGuideButton.addEventListener("click", togglePlayerMiniGuide);
 playerLastChannelButton.addEventListener("click", () => { closePlayerMiniGuide(); iptvPanel.lastChannel(); });
@@ -7631,54 +7808,65 @@ playerSegmentSkipButton.addEventListener("click", () => {
   );
 });
 
+function previewTimelinePointer(event: PointerEvent): void {
+  const playback = playbackForPlayer();
+  const bounds = playerTimelineTrack.getBoundingClientRect();
+  if (!playback || bounds.width <= 0) return;
+  const { start, end } = timelineBoundsForInput(playback);
+  presentTimelinePreview(start + (event.clientX - bounds.left) / bounds.width * (end - start), event.clientX);
+}
+
 playerTimeline.addEventListener("pointerenter", (event) => {
   previewHovering = true;
-  const playback = playbackForPlayer();
-  const bounds = playerTimelineTrack.getBoundingClientRect();
-  if (playback && bounds.width > 0) presentTimelinePreview((event.clientX - bounds.left) / bounds.width * playback.durationTicks, event.clientX);
+  previewTimelinePointer(event);
 });
-playerTimeline.addEventListener("pointermove", (event) => {
-  const playback = playbackForPlayer();
-  const bounds = playerTimelineTrack.getBoundingClientRect();
-  if (playback && bounds.width > 0) presentTimelinePreview((event.clientX - bounds.left) / bounds.width * playback.durationTicks, event.clientX);
-});
+playerTimeline.addEventListener("pointermove", previewTimelinePointer);
 playerTimeline.addEventListener("pointerleave", () => { previewHovering = false; hideTimelinePreviewIfInactive(); });
 playerTimeline.addEventListener("focus", () => {
   previewFocused = true;
   const playback = playbackForPlayer();
-  if (playback) presentTimelinePreview(timelineTicks(Number(playerTimeline.value), playback.durationTicks));
+  if (!playback) return;
+  const { start, end } = timelineBoundsForInput(playback);
+  presentTimelinePreview(start + timelineTicks(Number(playerTimeline.value), end - start));
 });
 playerTimeline.addEventListener("blur", () => { previewFocused = false; hideTimelinePreviewIfInactive(); });
-playerTimeline.addEventListener("pointerdown", () => { playerTimeline.dataset.scrubbing = "true"; });
 playerTimeline.addEventListener("input", () => {
   const playback = playbackForPlayer();
-  if (!playback) return;
+  if (!playback?.playbackId) return;
+  if (!liveTimelineDrag && playback.contentKind === "live-tv") {
+    liveTimelineDrag = { playbackId: playback.playbackId, bounds: playerTimelineBounds(playback) };
+  }
   playerTimeline.dataset.scrubbing = "true";
-  const maximum = playback.seekableUntilTicks ?? playback.durationTicks;
-  const requested = timelineTicks(Number(playerTimeline.value), playback.durationTicks);
-  const position = Math.min(maximum, requested);
-  if (position !== requested) playerTimeline.value = String(safeTimelineValue(position, playback.durationTicks));
-  playerCurrentTime.textContent = formatPlaybackTime(position);
-  playerTimeline.setAttribute("aria-valuetext", playback.seekableUntilTicks === null || playback.seekableUntilTicks === undefined
-    ? formatPlaybackTime(position)
-    : `${formatPlaybackTime(position)}; available through ${formatPlaybackTime(playback.seekableUntilTicks)}`);
+  const { start, end, seekEnd } = timelineBoundsForInput(playback);
+  const requested = start + timelineTicks(Number(playerTimeline.value), end - start);
+  const position = Math.min(seekEnd, requested);
+  if (position !== requested) playerTimeline.value = String(safeTimelineValue(position - start, end - start));
+  playerCurrentTime.textContent = playback.contentKind === "live-tv" ? liveDelayLabel(position, end) : formatPlaybackTime(position);
+  playerTimeline.setAttribute("aria-valuetext", timelineAccessibleText(playback, position, end));
   presentTimelinePreview(position);
 });
 playerTimeline.addEventListener("change", () => {
   const playback = playbackForPlayer();
+  const stale = liveTimelineDrag && liveTimelineDrag.playbackId !== playback?.playbackId;
+  const bounds = playback ? timelineBoundsForInput(playback) : null;
+  liveTimelineDrag = null;
   delete playerTimeline.dataset.scrubbing;
-  if (!state.playbackId || !playback?.seekable) return;
-  const positionTicks = Math.min(
-    playback.seekableUntilTicks ?? playback.durationTicks,
-    timelineTicks(Number(playerTimeline.value), playback.durationTicks),
-  );
+  hideTimelinePreviewIfInactive();
+  const playbackId = state.playbackId;
+  if (stale || !playbackId || !playback?.seekable || !bounds) return;
+  const { start, end, seekEnd } = bounds;
+  const positionTicks = Math.min(seekEnd, start + timelineTicks(Number(playerTimeline.value), end - start));
   void applyPlaybackCommand(
-    () => window.jellyfin.playback.seek({ playbackId: state.playbackId as string, positionTicks }),
+    () => window.jellyfin.playback.seek({ playbackId, positionTicks }),
     "Playback could not be seeked.",
   );
-  hideTimelinePreviewIfInactive();
 });
-playerTimeline.addEventListener("pointercancel", () => { delete playerTimeline.dataset.scrubbing; hideTimelinePreviewIfInactive(); });
+playerTimeline.addEventListener("pointercancel", () => {
+  liveTimelineDrag = null;
+  delete playerTimeline.dataset.scrubbing;
+  hideTimelinePreviewIfInactive();
+  renderPlayerState();
+});
 
 playerVolume.addEventListener("input", () => {
   const playbackId = state.playbackId;
@@ -7873,6 +8061,7 @@ for (const button of playerView.querySelectorAll<HTMLButtonElement>("[data-playe
     else if (route === "watch-parties") await openWatchParties();
     else if (route === "live-tv") await openLiveTv();
     else if (route === "iptv") openIptv();
+    else if (route === "sports") openSports();
     else if (route === "downloads") openDownloads();
     else if (route === "companion") await openCompanion();
   });
@@ -8044,9 +8233,66 @@ window.jellyfin.companion.subscribe((status) => {
 });
 
 const iptvPanel = mountIptv(async (item) => {
-  if (item.identity.contentType !== "live") return;
+  const { contentType, providerId, itemId } = item.identity;
+  if (contentType === "series") return;
   closePlayerMiniGuide();
-  await startPresentedPlayback({ item: null, itemId: `iptv:${item.identity.providerId}:live:${item.identity.itemId}`, iptvIdentity: { ...item.identity, contentType: "live" }, resumeMode: "start-over", title: item.name, meta: "IPTV · Live", failureMessage: "This channel could not be played." });
-}, openIptv);
+  const label = contentType === "live" ? "Live" : contentType === "movie" ? "Movie" : item.groupName || "Episode";
+  await startPresentedPlayback({
+    item: null, itemId: `iptv:${providerId}:${contentType}:${itemId}`, iptvIdentity: { providerId, contentType, itemId },
+    resumeMode: "start-over", title: item.name, meta: `IPTV · ${label}`,
+    failureMessage: "This IPTV stream could not be played.",
+  });
+}, openIptv, () => { void changeIptvRecording("stop"); }, canTuneIptv);
+window.iptv.onRecordingChanged((update) => {
+  const { fileName, outcome } = update;
+  iptvRecordingFile = outcome === "recording" ? fileName : null;
+  iptvRecordingIdentity = update.outcome === "recording" ? update.identity : null;
+  iptvPanel.setRecording(iptvRecordingFile, iptvRecordingPending);
+  renderPlayerState();
+  if (outcome === "recording") showToast(`Recording “${fileName}”.`);
+  else if (outcome === "saved") showToast(`Saved “${fileName}”.`);
+  else showToast(`The IPTV recording ended early. Check “${fileName}” for the captured portion.`);
+});
 const iptvMiniGuide = mountIptvMiniGuide(playerMiniGuide, item => { closePlayerMiniGuide(); iptvPanel.watch(item); }, () => closePlayerMiniGuide(true));
+const sportsPanel = mountSportsHub({
+  file: byId<HTMLInputElement>("sportsScheduleInput"),
+  example: byId<HTMLElement>("sportsScheduleExample"),
+  status: byId<HTMLElement>("sportsStatus"),
+  browse: byId<HTMLElement>("sportsBrowse"),
+  team: byId<HTMLInputElement>("sportsTeamFilter"),
+  league: byId<HTMLSelectElement>("sportsLeagueFilter"),
+  events: byId<HTMLElement>("sportsEvents"),
+  matches: byId<HTMLElement>("sportsMatches"),
+  matchHeading: byId<HTMLHeadingElement>("sportsMatchHeading"),
+  channelFilterLabel: byId<HTMLLabelElement>("sportsChannelFilterLabel"),
+  channelFilter: byId<HTMLInputElement>("sportsChannelFilter"),
+  matchResults: byId<HTMLElement>("sportsMatchResults"),
+  feedNotice: byId<HTMLElement>("sportsFeedStatus"),
+  feedSettings: byId<HTMLDetailsElement>("sportsFeedSettings"),
+  feedForm: byId<HTMLFormElement>("sportsFeedForm"),
+  feedKey: byId<HTMLInputElement>("sportsFeedKey"),
+  connectFeed: byId<HTMLButtonElement>("sportsConnectFeed"),
+  feedWebsite: byId<HTMLButtonElement>("sportsFeedWebsite"),
+  guideForm: byId<HTMLFormElement>("sportsGuideForm"),
+  guideUrl: byId<HTMLInputElement>("sportsGuideUrl"),
+  connectGuide: byId<HTMLButtonElement>("sportsConnectGuide"),
+  guideWebsite: byId<HTMLButtonElement>("sportsGuideWebsite"),
+  connected: byId<HTMLElement>("sportsFeedConnected"),
+  interval: byId<HTMLSelectElement>("sportsRefreshInterval"),
+  intervalLabel: byId<HTMLLabelElement>("sportsRefreshIntervalLabel"),
+  disconnectFeed: byId<HTMLButtonElement>("sportsDisconnectFeed"),
+  refresh: byId<HTMLButtonElement>("sportsRefresh"),
+  sourceLabel: byId<HTMLLabelElement>("sportsScheduleSourceLabel"),
+  source: byId<HTMLSelectElement>("sportsScheduleSource"),
+  dayLabel: byId<HTMLLabelElement>("sportsGameDayLabel"),
+  day: byId<HTMLSelectElement>("sportsGameDayFilter"),
+}, (input, channel) => startPresentedPlayback({
+  item: channel.source === "jellyfin" ? liveChannelItem(channel.channelId, channel.channelName) : null,
+  itemId: channel.channelId,
+  resumeMode: "start-over",
+  title: channel.channelName,
+  meta: `${channel.sourceName} · Live`,
+  failureMessage: "This channel could not be played.",
+  sportsCandidate: input,
+}));
 void bootstrap();

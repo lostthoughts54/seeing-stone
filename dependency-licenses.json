@@ -9,10 +9,10 @@
     {
       "category": "application",
       "name": "Seeing Stone",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "license": "GPL-2.0-or-later",
       "projectUrl": null,
-      "sourceRevision": "0.7.5 working-tree snapshot in corresponding-source archive",
+      "sourceRevision": "0.7.6 source snapshot in corresponding-source archive",
       "redistributionStatus": "source-only",
       "artifacts": [
         {
@@ -41,15 +41,15 @@
         },
         {
           "path": "native/libmpv-runtime/source-lock.json",
-          "sha256": "c320b20b3c3240096b7958ad10316f6fd160329055f9954b43af4e6781006a1b"
+          "sha256": "83d6533bf0e841c645a3f16a3ae2e81f2c93a68cf95dd0ba99fe716b6e060e36"
         },
         {
           "path": "native/libmpv-runtime/build-result.json",
-          "sha256": "77610f12b795db4f2da5a6c4bcf21e2efba74049850bdd8e676e939acaad7d72"
+          "sha256": "daa21dd4df1c11bda2984a89fb1002f014fb5e86b14d35cce644ba451162d579"
         },
         {
           "path": "libmpv-runtime.json",
-          "sha256": "135572db0e81de7777f697673ea206904a9252dfed00b7cdd4e9523fbb519e55"
+          "sha256": "979dac8c6e26b591ffe6ef1e0564c3befd0f457e81711cce64b4c2c81307880b"
         },
         {
           "path": "native/libmpv-runtime/render-context-gate-result.json",
@@ -57,11 +57,11 @@
         },
         {
           "path": "native/libmpv-runtime/real-video-gate-result-scale-1.json",
-          "sha256": "0b9afeadd27eb45eff620d00be0a7e4dfb78aef4cbc2809de6b18970d0a36725"
+          "sha256": "5dbfc6bc4e415b2d15a8d12e27ef9fbcc13a99bff48eaa0317a89ce880f5f61b"
         },
         {
           "path": "native/libmpv-runtime/real-video-gate-result-scale-1-5.json",
-          "sha256": "90cc584dadb817dfbe29802c386fec44690a691300f1383f7d9dae7e4ea5b9c2"
+          "sha256": "aeca7d00ce3e8edb04bab28ef1167e5d846b1067a23eb214f09bda18c2aac167"
         },
         {
           "path": "assets/fixtures/libmpv-h264-gate.mp4",
@@ -290,9 +290,9 @@
   "redistributionComponents": [
     {
       "id": "seeing-stone",
-      "owner": "Seeing Stone 0.7.4",
+      "owner": "Seeing Stone application 0.7.6",
       "name": "Seeing Stone application",
-      "version": "0.7.4",
+      "version": "0.7.6",
       "license": "GPL-2.0-or-later",
       "obligation": "source-required",
       "noticeFiles": [
@@ -301,17 +301,17 @@
       "artifacts": [
         "Seeing Stone.exe"
       ],
-      "source": "application-source/ inside Seeing-Stone-0.7.4-corresponding-source.zip"
+      "source": "application-source/ inside Seeing-Stone-0.7.6-corresponding-source.zip"
     },
     {
       "id": "seeing-stone-bridge",
-      "owner": "Seeing Stone 0.7.2",
-      "name": "Seeing Stone native libmpv bridge (reused unchanged)",
-      "version": "0.7.2",
-      "revision": "f274eb7be60bd75df4d5e32aed6d0ff847446b8b",
+      "owner": "Seeing Stone 0.7.6",
+      "name": "Seeing Stone native libmpv bridge",
+      "version": "0.7.6",
+      "revision": "sha256:1e3ab182aab9b09afc8fbeeef6ac40d9c54cab7230d400df8730f48b0c55cd06",
       "license": "GPL-2.0-or-later",
       "obligation": "source-required",
-      "sourceArchive": "Seeing-Stone-0.7.3-source-f274eb7.zip",
+      "sourceArchive": "Seeing-Stone-0.7.6-bridge-source-1e3ab182aab9.zip",
       "noticeFiles": [
         "LICENSE"
       ],

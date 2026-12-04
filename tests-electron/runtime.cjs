@@ -823,6 +823,8 @@ async function runElectronChild() {
         return {
           topKeys: ownKeys(window.jellyfin),
           nestedKeys,
+          iptvKeys: ownKeys(window.iptv),
+          sportsKeys: ownKeys(window.sports),
           topFrozen: Object.isFrozen(window.jellyfin),
           nestedFrozen,
           unexpectedTop: "unexpected" in window.jellyfin,
@@ -857,10 +859,10 @@ async function runElectronChild() {
         artwork: ["getUrl"],
         playbackFeatures: ["getMediaSegments", "getTrickplayManifest", "getTrickplaySpriteUrl"],
         mediaSources: ["getCapabilities", "getVersions"],
-        liveTv: ["cancelSchedule", "createRecording", "deleteRecording", "getGuide", "getRecordings", "getSeriesTimers", "getStatus", "getTimers", "searchPrograms", "updateSchedule"],
+        liveTv: ["cancelSchedule", "createRecording", "deleteRecording", "getGuide", "getRecordings", "getSeriesTimers", "getStatus", "getTimers", "recordCurrent", "searchPrograms", "updateSchedule"],
         downloads: ["cancel", "chooseLocation", "delete", "deleteWatched", "getLocation", "getStorage", "getWatchedCleanupPreview", "list", "listOfflinePlayable", "openLocation", "pause", "pauseAll", "resume", "resumePaused", "retry", "setKeep", "start", "subscribe", "useDefaultLocation"],
         smartDownloads: ["checkNow", "follow", "getState", "setLimit", "skip", "subscribe", "unfollow"],
-        playback: ["cancelNextEpisode", "continueNextEpisode", "getAdapterPreference", "getState", "seek", "selectAudio", "selectSubtitle", "setAdapterPreference", "setFullscreen", "setPaused", "setRate", "setViewport", "setVolume", "start", "startLive", "stop", "subscribe"],
+        playback: ["cancelNextEpisode", "continueNextEpisode", "getAdapterPreference", "getRtxVideoPreference", "getState", "seek", "selectAudio", "selectSubtitle", "setAdapterPreference", "setFullscreen", "setPaused", "setRate", "setRtxVideoPreference", "setViewport", "setVolume", "start", "startLive", "stop", "subscribe"],
         sessionPanel: ["getSolo", "subscribeSolo"],
         companion: ["beginPairing", "cancelPairing", "getStatus", "getYouTubeSearchSettings", "regeneratePort", "renameDevice", "revokeDevice", "selectNetwork", "setEnabled", "setYouTubeApiKey", "subscribe"],
         licenses: ["list"],
@@ -869,6 +871,8 @@ async function runElectronChild() {
       };
       assert.deepEqual(bridge.topKeys, Object.keys(expectedNestedKeys).sort());
       assert.deepEqual(bridge.nestedKeys, expectedNestedKeys);
+      assert.deepEqual(bridge.iptvKeys, ["catalogue", "favourite", "groups", "list", "onRecordingChanged", "play", "poster", "refresh", "remove", "schedule", "series", "setup", "startRecording", "stopRecording"]);
+      assert.deepEqual(bridge.sportsKeys, ["find", "getSchedule", "importSchedule", "openFeedWebsite", "tune", "updateSettings", "verify"]);
       assert.equal(bridge.topFrozen, true);
       assert.ok(Object.values(bridge.nestedFrozen).every(Boolean));
       assert.equal(bridge.unexpectedTop, false);

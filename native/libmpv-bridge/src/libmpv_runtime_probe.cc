@@ -526,7 +526,7 @@ class AngleSharedTextureContext final {
     d3d_device_ = reinterpret_cast<ID3D11Device*>(d3d_device_value);
 
     for (uint32_t index = 0; index < target_count; ++index) {
-      if (const char* target_error = CreateTarget(width, height); target_error != nullptr) return target_error;
+      if (const char* target_error = CreateTarget(width, height, targets_); target_error != nullptr) return target_error;
     }
     if (!MakeCurrent(0)) return "LIBMPV_ANGLE_MAKE_CURRENT_FAILED";
     return nullptr;
@@ -546,6 +546,26 @@ class AngleSharedTextureContext final {
   }
 
   size_t target_count() const { return targets_.size(); }
+
+  // Called only on the render thread, after every exported texture is released.
+  // Keep the EGL context (and mpv render context) alive, replacing only surfaces.
+  const char* Resize(uint32_t width, uint32_t height) {
+    std::vector<std::unique_ptr<AngleTextureTarget>> replacement;
+    for (size_t index = 0; index < targets_.size(); ++index) {
+      if (const char* error = CreateTarget(width, height, replacement); error != nullptr) {
+        DestroyTargets(replacement);
+        return error;
+      }
+    }
+    if (make_current_(display_, replacement[0]->surface, replacement[0]->surface, context_) == EGL_FALSE_VALUE) {
+      MakeCurrent(0);
+      DestroyTargets(replacement);
+      return "LIBMPV_ANGLE_RESIZE_MAKE_CURRENT_FAILED";
+    }
+    targets_.swap(replacement);
+    DestroyTargets(replacement);
+    return nullptr;
+  }
 
   bool Finish() const {
     using GlFinish = void(WINAPI*)();
@@ -580,7 +600,15 @@ class AngleSharedTextureContext final {
   int egl_minor() const { return egl_minor_; }
 
  private:
-  const char* CreateTarget(uint32_t width, uint32_t height) {
+  void DestroyTargets(std::vector<std::unique_ptr<AngleTextureTarget>>& targets) {
+    for (const auto& target : targets) {
+      if (target->surface != nullptr) destroy_surface_(display_, target->surface);
+    }
+    targets.clear();
+  }
+
+  const char* CreateTarget(uint32_t width, uint32_t height,
+                           std::vector<std::unique_ptr<AngleTextureTarget>>& targets) {
     auto target = std::make_unique<AngleTextureTarget>();
     D3D11_TEXTURE2D_DESC description{};
     description.Width = width;
@@ -605,7 +633,7 @@ class AngleSharedTextureContext final {
     target->surface = create_pbuffer_from_client_buffer_(display_, EGL_D3D_TEXTURE_ANGLE_VALUE,
       reinterpret_cast<EGLClientBuffer>(target->texture.Get()), config_, surface_attributes);
     if (target->surface == nullptr) return "LIBMPV_ANGLE_TEXTURE_IMPORT_FAILED";
-    targets_.push_back(std::move(target));
+    targets.push_back(std::move(target));
     return nullptr;
   }
   std::unique_ptr<Module> egl_module_;
@@ -641,6 +669,13 @@ struct VideoFrameSlot {
   std::vector<uint8_t> cpu_pixels_rgba;
 };
 
+struct VideoResizeRequest {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  bool done = false;
+  std::string error;
+};
+
 struct LibMpvVideoState {
   std::unique_ptr<Module> library;
   LibMpvFunctions functions;
@@ -659,11 +694,13 @@ struct LibMpvVideoState {
   uint64_t next_sequence = 1;
   uint64_t rendered_frames = 0;
   uint64_t dropped_frames = 0;
+  uint64_t pool_stalls = 0;
   uint64_t readback_frames = 0;
   uint64_t readback_failures = 0;
   bool waiting_for_slot = false;
   bool rendering = false;
   bool cpu_readback = false;
+  std::shared_ptr<VideoResizeRequest> resize_request;
   std::atomic<bool> unusable{false};
 
   ~LibMpvVideoState() {
@@ -700,10 +737,32 @@ struct LibMpvVideoState {
       {
         std::unique_lock<std::mutex> lock(mutex);
         wake.wait_for(lock, std::chrono::milliseconds(16), [this]() {
-          return stopping.load() || (!suspended.load() && render_requested.load());
+          return stopping.load() || resize_request || (!suspended.load() && render_requested.load());
         });
       }
       if (stopping.load()) break;
+      std::shared_ptr<VideoResizeRequest> resize;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        resize = resize_request;
+      }
+      if (resize) {
+        const char* error = angle->Resize(resize->width, resize->height);
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          if (error) resize->error = error;
+          else {
+            width = resize->width;
+            height = resize->height;
+            for (auto& slot : slots) slot = VideoFrameSlot{};
+            waiting_for_slot = false;
+            render_requested.store(true);
+          }
+          resize->done = true;
+          resize_request.reset();
+        }
+        wake.notify_all();
+      }
       if (suspended.load()) continue;
       const uint64_t update_flags = render_context->Update();
       if ((update_flags & 1) == 0 && !render_requested.exchange(false)) continue;
@@ -719,7 +778,9 @@ struct LibMpvVideoState {
           }
         }
         if (slot_index == slots.size()) {
-          ++dropped_frames;
+          // Waiting for a leased texture is backpressure, not evidence that a
+          // decoded video frame was dropped. Keep this counter separate.
+          ++pool_stalls;
           waiting_for_slot = true;
           render_requested.store(false);
         } else {
@@ -805,7 +866,29 @@ struct LibMpvVideoState {
   }
 };
 
-std::vector<LibMpvVideoState*> g_quarantined_video_states;
+// Deliberately survive process teardown when Electron still owns GPU references.
+auto& g_quarantined_video_states = *new std::vector<std::shared_ptr<LibMpvVideoState>>;
+
+class VideoResizeWorker final : public Napi::AsyncWorker {
+ public:
+  VideoResizeWorker(Napi::Env env, std::shared_ptr<LibMpvVideoState> state,
+                    std::shared_ptr<VideoResizeRequest> request)
+      : Napi::AsyncWorker(env), deferred_(Napi::Promise::Deferred::New(env)),
+        state_(std::move(state)), request_(std::move(request)) {}
+  Napi::Promise Promise() const { return deferred_.Promise(); }
+  void Execute() override {
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    state_->wake.wait(lock, [this]() { return request_->done || state_->stopping.load(); });
+    if (!request_->done) SetError("LIBMPV_RESIZE_CANCELLED");
+    else if (!request_->error.empty()) SetError(request_->error);
+  }
+  void OnOK() override { deferred_.Resolve(Env().Undefined()); }
+  void OnError(const Napi::Error& error) override { deferred_.Reject(error.Value()); }
+ private:
+  Napi::Promise::Deferred deferred_;
+  std::shared_ptr<LibMpvVideoState> state_;
+  std::shared_ptr<VideoResizeRequest> request_;
+};
 
 void __cdecl LibMpvRenderUpdate(void* context) {
   if (context == nullptr) return;
@@ -824,6 +907,7 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
       InstanceMethod("getProperty", &LibMpvVideoProducer::GetProperty),
       InstanceMethod("drainDiagnostics", &LibMpvVideoProducer::DrainDiagnostics),
       InstanceMethod("setSuspended", &LibMpvVideoProducer::SetSuspended),
+      InstanceMethod("resize", &LibMpvVideoProducer::Resize),
       InstanceMethod("getStats", &LibMpvVideoProducer::GetStats),
       InstanceMethod("destroy", &LibMpvVideoProducer::Destroy),
     });
@@ -832,7 +916,7 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
   }
 
   explicit LibMpvVideoProducer(const Napi::CallbackInfo& info)
-      : Napi::ObjectWrap<LibMpvVideoProducer>(info), state_(std::make_unique<LibMpvVideoState>()) {
+      : Napi::ObjectWrap<LibMpvVideoProducer>(info), state_(std::make_shared<LibMpvVideoState>()) {
     Napi::Env env = info.Env();
     if (info.Length() != 1 || !info[0].IsObject()) {
       Fail(env, "LibMpvVideoProducer requires one options object.");
@@ -866,11 +950,21 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
       return;
     }
     const bool start_paused = options.Has("startPaused") && options.Get("startPaused").ToBoolean().Value();
+    if (options.Has("liveTimeshift") && !options.Get("liveTimeshift").IsBoolean()) {
+      Fail(env, "liveTimeshift must be a boolean.");
+      return;
+    }
+    const bool live_timeshift = options.Has("liveTimeshift") && options.Get("liveTimeshift").ToBoolean().Value();
     if (options.Has("cpuReadback") && !options.Get("cpuReadback").IsBoolean()) {
       Fail(env, "cpuReadback must be a boolean.");
       return;
     }
     state_->cpu_readback = options.Has("cpuReadback") && options.Get("cpuReadback").ToBoolean().Value();
+    if (state_->width > (state_->cpu_readback ? 1920u : 3840u) ||
+        state_->height > (state_->cpu_readback ? 1080u : 2160u)) {
+      Fail(env, "LIBMPV_VIDEO_OUTPUT_SIZE_EXCEEDED");
+      return;
+    }
     std::string hardware_decoding_mode = options.Has("hardwareDecoding") && options.Get("hardwareDecoding").ToBoolean().Value()
       ? "auto-safe"
       : "no";
@@ -934,8 +1028,16 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
         state_->instance->SetOption("terminal", "no") < 0 ||
         (!audio_enabled && state_->instance->SetOption("ao", "null") < 0) ||
         state_->instance->SetOption("hwdec", hardware_decoding_mode.c_str()) < 0 ||
+        state_->instance->SetOption("target-prim", "bt.709") < 0 ||
+        state_->instance->SetOption("target-trc", "srgb") < 0 ||
+        state_->instance->SetOption("tone-mapping", "auto") < 0 ||
         state_->instance->SetOption("loop-file", loop ? "inf" : "no") < 0 ||
         state_->instance->SetOption("keep-open", "yes") < 0 ||
+        (live_timeshift && (state_->instance->SetOption("cache", "yes") < 0 ||
+                            state_->instance->SetOption("force-seekable", "yes") < 0 ||
+                            state_->instance->SetOption("demuxer-max-bytes", "256MiB") < 0 ||
+                            state_->instance->SetOption("demuxer-max-back-bytes", "256MiB") < 0 ||
+                            state_->instance->SetOption("demuxer-donate-buffer", "no") < 0)) ||
         (start_paused && state_->instance->SetOption("pause", "yes") < 0) ||
         (start_position_seconds > 0 && state_->instance->SetOption("start", start_option.c_str()) < 0) ||
         state_->instance->Initialize() < 0) {
@@ -998,6 +1100,7 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
     std::vector<uint8_t> cpu_pixels_rgba;
     {
       std::lock_guard<std::mutex> lock(state_->mutex);
+      if (state_->suspended.load() || state_->resize_request) return env.Null();
       for (size_t index = 0; index < state_->slots.size(); ++index) {
         if (state_->slots[index].ready && !state_->slots[index].electron_owned &&
             (slot_index == state_->slots.size() || state_->slots[index].sequence < sequence)) {
@@ -1168,29 +1271,72 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
     Napi::Object stats = Napi::Object::New(env);
     uint64_t rendered = 0;
     uint64_t dropped = 0;
+    uint64_t pool_stalls = 0;
     uint64_t readback = 0;
     uint64_t readback_failures = 0;
     size_t outstanding = 0;
     size_t pool_size = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
     bool unusable = true;
     if (state_) {
       std::lock_guard<std::mutex> lock(state_->mutex);
       rendered = state_->rendered_frames;
       dropped = state_->dropped_frames;
+      pool_stalls = state_->pool_stalls;
       readback = state_->readback_frames;
       readback_failures = state_->readback_failures;
       pool_size = state_->slots.size();
+      width = state_->width;
+      height = state_->height;
       for (const auto& slot : state_->slots) if (slot.electron_owned) ++outstanding;
       unusable = state_->unusable.load();
     }
     stats.Set("renderedFrames", Napi::Number::New(env, static_cast<double>(rendered)));
     stats.Set("droppedFrames", Napi::Number::New(env, static_cast<double>(dropped)));
+    stats.Set("poolStalls", Napi::Number::New(env, static_cast<double>(pool_stalls)));
     stats.Set("readbackFrames", Napi::Number::New(env, static_cast<double>(readback)));
     stats.Set("readbackFailures", Napi::Number::New(env, static_cast<double>(readback_failures)));
     stats.Set("outstandingFrames", Napi::Number::New(env, static_cast<double>(outstanding)));
     stats.Set("poolSize", Napi::Number::New(env, static_cast<double>(pool_size)));
+    stats.Set("width", Napi::Number::New(env, width));
+    stats.Set("height", Napi::Number::New(env, height));
     stats.Set("unusable", Napi::Boolean::New(env, unusable));
     return stats;
+  }
+
+  Napi::Value Resize(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (!state_ || state_->unusable || info.Length() != 2 || !info[0].IsNumber() || !info[1].IsNumber()) {
+      Napi::TypeError::New(env, "resize requires width and height.").ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    const double width = info[0].As<Napi::Number>().DoubleValue();
+    const double height = info[1].As<Napi::Number>().DoubleValue();
+    if (!std::isfinite(width) || !std::isfinite(height) || width != std::floor(width) || height != std::floor(height) ||
+        width < 16 || height < 16 || width > (state_->cpu_readback ? 1920 : 3840) ||
+        height > (state_->cpu_readback ? 1080 : 2160)) {
+      Napi::RangeError::New(env, "resize exceeds the transport size limit.").ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    auto request = std::make_shared<VideoResizeRequest>();
+    request->width = static_cast<uint32_t>(width);
+    request->height = static_cast<uint32_t>(height);
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      bool owned = false;
+      for (const auto& slot : state_->slots) owned = owned || slot.electron_owned;
+      if (!state_->suspended.load() || state_->rendering || owned || state_->resize_request || state_->stopping.load()) {
+        Napi::Error::New(env, "LIBMPV_RESIZE_REQUIRES_RELEASED_TEXTURES").ThrowAsJavaScriptException();
+        return env.Undefined();
+      }
+      state_->resize_request = request;
+    }
+    auto* worker = new VideoResizeWorker(env, state_, request);
+    const Napi::Promise promise = worker->Promise();
+    worker->Queue();
+    state_->wake.notify_all();
+    return promise;
   }
 
   Napi::Value Destroy(const Napi::CallbackInfo& info) {
@@ -1202,13 +1348,13 @@ class LibMpvVideoProducer final : public Napi::ObjectWrap<LibMpvVideoProducer> {
     if (!state_) return;
     state_->StopRenderThread();
     if (state_->Outstanding() != 0) {
-      g_quarantined_video_states.push_back(state_.release());
+      g_quarantined_video_states.push_back(std::move(state_));
       return;
     }
     state_.reset();
   }
 
-  std::unique_ptr<LibMpvVideoState> state_;
+  std::shared_ptr<LibMpvVideoState> state_;
 };
 
 bool ParseApiVersion(const std::string& value, uint64_t* output) {

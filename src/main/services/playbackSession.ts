@@ -8,6 +8,8 @@ import type {
 import { AppError } from "./errors";
 import { readLocalSubtitle, type LocalSubtitleTrack } from "./downloadSubtitles";
 import { formatMediaVersionLabel } from "../../shared/mediaVersions";
+import type { IptvPlayableIdentity } from "../../shared/iptv";
+import type { IptvStream } from "./iptvStream";
 import type { SqlitePersistenceService } from "./persistence";
 import type { ProgressiveDownloadLease, ProgressiveDownloadProvider } from "./progressiveDownload";
 import type {
@@ -41,7 +43,8 @@ interface PlaybackApi {
 }
 
 interface PlaybackRecord {
-  iptvStream?: import("./iptvStream").IptvStream;
+  iptvStream?: IptvStream;
+  releaseIptvStream?: () => void;
   id: string;
   serverPlaySessionId: string;
   itemId: string;
@@ -60,8 +63,8 @@ interface PlaybackRecord {
 }
 
 export interface ResolvedPlaybackSource extends PlaybackStartResult {
-  iptvIdentity?: import("../../shared/iptv").IptvPlayableIdentity;
-  iptvStream?: import("./iptvStream").IptvStream;
+  iptvIdentity?: IptvPlayableIdentity;
+  iptvStream?: IptvStream;
   serverPlaySessionId: string;
   itemId: string;
   itemType: "Movie" | "Episode" | "Video";
@@ -155,6 +158,7 @@ function state(overrides: Partial<PlaybackState> = {}): PlaybackState {
 
 export class PlaybackSessionService {
   private current: PlaybackRecord | null = null;
+  private iptvRecording: { stream: IptvStream; identity: IptvPlayableIdentity } | null = null;
   private revision = 0;
   private resolution: AbortController | null = null;
   private state: PlaybackState = state();
@@ -168,14 +172,37 @@ export class PlaybackSessionService {
     private readonly persistence?: PlaybackCatalogPersistence,
     private readonly continuation?: PlaybackContinuationResolver & PlaybackContinuationTransactions,
     private readonly progressiveProvider?: ProgressiveDownloadProvider,
-    private readonly iptv?: Pick<import("./iptvService").IptvService, "resolveLive">,
+    private readonly iptv?: Pick<import("./iptvService").IptvService, "resolveStream">,
   ) {}
+
+  assertIptvTuneAvailable(identity: IptvPlayableIdentity): void {
+    const recording = this.iptvRecording?.identity;
+    if (recording && (recording.providerId !== identity.providerId
+      || recording.contentType !== identity.contentType || recording.itemId !== identity.itemId)) {
+      throw new AppError("IPTV_RECORDING_ACTIVE", "Stop the recording before tuning to another IPTV stream.", 409);
+    }
+  }
+
+  retainIptvRecording(playbackId: string): { stream: IptvStream; identity: IptvPlayableIdentity; release(): void } | null {
+    const stream = this.current?.id === playbackId ? this.current.iptvStream : null;
+    const identity = this.state.iptvIdentity;
+    if (!stream || identity?.contentType !== "live" || this.iptvRecording) return null;
+    const release = stream.retain();
+    if (!release) return null;
+    const recording = { stream, identity };
+    this.iptvRecording = recording;
+    return { stream, identity, release: () => {
+      if (this.iptvRecording === recording) this.iptvRecording = null;
+      release();
+    } };
+  }
 
   async start(
     itemId: string,
     resumeMode: "resume" | "start-over",
-    options: { iptvIdentity?: import("../../shared/iptv").IptvPlayableIdentity; skipLocal?: boolean; skipProgressive?: boolean; requireProgressive?: boolean; preserveLocalExclusions?: boolean; preferredMediaSourceId?: string } = {},
+    options: { iptvIdentity?: IptvPlayableIdentity; skipLocal?: boolean; skipProgressive?: boolean; requireProgressive?: boolean; preserveLocalExclusions?: boolean; preferredMediaSourceId?: string } = {},
   ): Promise<ResolvedPlaybackSource> {
+    if (options.iptvIdentity) this.assertIptvTuneAvailable(options.iptvIdentity);
     const skipProgressiveOnce = this.skipProgressiveOnceItems.delete(itemId);
     const revision = ++this.revision;
     this.abortCurrent();
@@ -185,13 +212,18 @@ export class PlaybackSessionService {
     this.state = state({ itemId, phase: "resolving" });
     if (options.iptvIdentity) {
       if (!this.iptv) throw new AppError("IPTV_UNAVAILABLE", "IPTV playback is unavailable.", 503);
+      this.assertIptvTuneAvailable(options.iptvIdentity);
       const controller = new AbortController(); this.resolution = controller;
-      const stream = await this.iptv.resolveLive(options.iptvIdentity, controller.signal);
-      if (revision !== this.revision) { stream.close(); throw new AppError("PLAYBACK_CANCELLED", "Playback was cancelled."); }
+      const recordingStream = this.iptvRecording?.stream;
+      const retained = recordingStream?.retain();
+      const stream = recordingStream && retained ? recordingStream : await this.iptv.resolveStream(options.iptvIdentity, controller.signal);
+      const releaseIptvStream = retained ?? (() => stream.close());
+      if (revision !== this.revision) { releaseIptvStream(); throw new AppError("PLAYBACK_CANCELLED", "Playback was cancelled."); }
       const id = randomUUID();
-      this.current = { id, serverPlaySessionId: id, itemId, mediaSourceId: id, delivery: "direct", sourceKind: "direct-play", streamStartTimeTicks: 0, localVersionId: null, externalSubtitles: [], requests: new Set(), liveStreamId: null, negotiatedLiveStreamUrl: null, progressiveLease: null, preferredMediaSourceId: null, iptvStream: stream };
-      this.state = state({ playbackId: id, itemId, phase: "loading", source: "server", contentKind: "live-tv", iptvIdentity: options.iptvIdentity });
-      return { playbackId: id, serverPlaySessionId: id, itemId, itemType: "Video", seriesId: null, mediaSourceId: id, mediaUrl: `jellyfin-media://stream/${id}`, delivery: "direct", sourceKind: "direct-play", source: "server", usesServerTimelineOffset: false, externalSubtitles: [], initialAction: "progress", contentKind: "live-tv", resumePositionTicks: 0, durationTicks: 0, iptvIdentity: options.iptvIdentity, iptvStream: stream };
+      const contentKind = options.iptvIdentity.contentType === "live" ? "live-tv" : "on-demand";
+      this.current = { id, serverPlaySessionId: id, itemId, mediaSourceId: id, delivery: "direct", sourceKind: "direct-play", streamStartTimeTicks: 0, localVersionId: null, externalSubtitles: [], requests: new Set(), liveStreamId: null, negotiatedLiveStreamUrl: null, progressiveLease: null, preferredMediaSourceId: null, iptvStream: stream, releaseIptvStream };
+      this.state = state({ playbackId: id, itemId, phase: "loading", source: "server", contentKind, iptvIdentity: options.iptvIdentity });
+      return { playbackId: id, serverPlaySessionId: id, itemId, itemType: "Video", seriesId: null, mediaSourceId: id, mediaUrl: `jellyfin-media://stream/${id}`, delivery: "direct", sourceKind: "direct-play", source: "server", usesServerTimelineOffset: false, externalSubtitles: [], initialAction: "progress", contentKind, resumePositionTicks: 0, durationTicks: 0, iptvIdentity: options.iptvIdentity, iptvStream: stream };
     }
     const local = options.skipLocal
       ? null
@@ -770,7 +802,7 @@ export class PlaybackSessionService {
     this.resolution?.abort(); this.resolution = null;
     if (!this.current) return;
     const current = this.current;
-    current.iptvStream?.close();
+    current.releaseIptvStream?.();
     for (const request of current.requests) request.abort();
     current.requests.clear();
     current.progressiveLease?.release();

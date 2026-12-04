@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { iptvCatalogueSchema, type IptvAccountTestStatus, type IptvSetup, type IptvPage, type IptvCatalogueItem, type IptvGroup, type IptvPlayableIdentity, type IptvChannelSchedule } from "../../shared/iptv";
+import { IPTV_PAGE_SIZE, iptvCatalogueSchema, type IptvAccountTestStatus, type IptvSetup, type IptvPage, type IptvCatalogueItem, type IptvGroup, type IptvPlayableIdentity, type IptvChannelSchedule, type IptvSeriesPage } from "../../shared/iptv";
 import { IptvStream } from "./iptvStream";
 import type { IptvCatalogueRecord, IptvCatalogueSnapshot } from "./persistenceTypes";
 import type { SqlitePersistenceService } from "./persistence";
 import { IptvProviderStore } from "./iptvProviderStore";
-import { IptvProviderClient, iptvPublicFailure } from "./iptvProviderClient";
+import { IptvProviderClient, iptvPublicFailure, type XtreamSeason } from "./iptvProviderClient";
 import { AppError } from "./errors";
 import { isIptvProviderHeading } from "../../shared/iptv";
 import { IptvGuideIndex } from "./iptvGuideIndex";
 
 const cursorSchema = z.object({ snapshot: z.string().uuid(), filter: z.string().length(64), name: z.string().max(2048), id: z.string().max(512), favourite: z.boolean() }).strict();
+const liveCandidateLimit = 5_000;
 export class IptvService {
   private readonly jobs = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private readonly activity = new Map<string, { phase: IptvAccountTestStatus["phase"]; message: string; imported: number }>();
@@ -23,6 +24,7 @@ export class IptvService {
   private readonly posterJobs = new Map<string, Promise<string | null>>();
   private posterBytes = 0;
   private readonly guideIndexes = new Map<string, IptvGuideIndex>();
+  private readonly recentSeries = new Map<string, { itemId: string; expires: number; seasons: XtreamSeason[] }>();
   constructor(private readonly store: IptvProviderStore, private readonly persistence: Pick<SqlitePersistenceService, "iptvCatalogue">, private readonly client = new IptvProviderClient()) {}
 
   async setup(input: IptvSetup) {
@@ -89,6 +91,7 @@ export class IptvService {
 
   async remove(providerId: string): Promise<void> {
     this.removed.add(providerId);
+    this.recentSeries.delete(providerId);
     const guide = this.guideIndexes.get(providerId); this.guideIndexes.delete(providerId); await guide?.close();
     for (const key of this.schedules.keys()) if (key.startsWith(`${providerId}:`)) this.schedules.delete(key);
     for (const [key, entry] of this.posters) if (key.startsWith(`${providerId}:`)) { this.posterBytes -= entry.value?.length ?? 0; this.posters.delete(key); }
@@ -102,6 +105,7 @@ export class IptvService {
   async shutdown(): Promise<void> {
     this.closed = true;
     this.lifetime.abort();
+    this.recentSeries.clear();
     await Promise.allSettled([...this.guideIndexes.values()].map(index => index.close())); this.guideIndexes.clear();
     for (const job of this.jobs.values()) job.controller.abort();
     await Promise.all([...this.jobs.values()].map((job) => job.done));
@@ -138,16 +142,82 @@ export class IptvService {
     this.posterJobs.set(key, pending); return pending;
   }
 
-  async resolveLive(identity: IptvPlayableIdentity, signal: AbortSignal): Promise<IptvStream> {
-    if (this.closed || this.removed.has(identity.providerId)) throw new AppError("IPTV_NOT_FOUND", "Provider removed or application closing.", 404);
-    if (identity.contentType !== "live") throw new AppError("IPTV_PLAYBACK_UNAVAILABLE", "Movie and episode playback is coming in a later update.", 422);
-    const item = await this.persistence.iptvCatalogue({ action: "item", providerId: identity.providerId, contentType: "live", itemId: identity.itemId });
-    if (!item) throw new AppError("IPTV_NOT_FOUND", "This channel is no longer in the saved catalogue.", 404);
-    if (isIptvProviderHeading((item as IptvCatalogueRecord).name)) throw new AppError("IPTV_CHANNEL_HEADING", "This is a provider section heading. Choose a station from the channel list.", 422);
-    const setup = await this.store.readConfiguration(identity.providerId);
+  async series(input: { providerId: string; itemId: string; season?: number; offset?: number }): Promise<IptvSeriesPage> {
+    const { providerId, itemId, offset = 0 } = input;
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(20000)]);
+    const { setup, item } = await this.cataloguedSource(providerId, "series", itemId, signal);
+    const seasons = await this.loadSeasons(providerId, itemId, setup, signal);
+    const selected = input.season === undefined ? seasons.find(season => season.number > 0) ?? seasons[0] : seasons.find(season => season.number === input.season);
+    const episodes = (selected?.episodes ?? []).slice(offset, offset + IPTV_PAGE_SIZE).map(episode => ({
+      identity: { providerId, contentType: "episode" as const, itemId: `${itemId}:${episode.id}` },
+      name: episode.name, number: episode.number, groupId: null, groupName: item.name,
+      channelNumber: null, favourite: false, hidden: false,
+    }));
+    return {
+      seasons: seasons.map(({ number, name }) => ({ number, name })),
+      season: selected?.number ?? null,
+      episodes,
+      nextOffset: selected && offset + episodes.length < selected.episodes.length ? offset + episodes.length : null,
+    };
+  }
+
+  async resolveStream(identity: IptvPlayableIdentity, playbackSignal: AbortSignal): Promise<IptvStream> {
+    const { providerId, contentType, itemId } = identity;
+    const signal = AbortSignal.any([playbackSignal, this.lifetime.signal, AbortSignal.timeout(20000)]);
+    if (contentType === "episode") {
+      const match = /^(\d{1,128}):(\d{1,128})$/u.exec(itemId);
+      if (!match) throw new AppError("IPTV_NOT_FOUND", "Choose an episode from the saved series.", 404);
+      const [, seriesId, episodeId] = match;
+      const { setup } = await this.cataloguedSource(providerId, "series", seriesId, signal);
+      const seasons = await this.loadSeasons(providerId, seriesId, setup, signal);
+      const episode = seasons.flatMap(season => season.episodes).find(episode => episode.id === episodeId);
+      if (!episode) throw new AppError("IPTV_NOT_FOUND", "This episode is no longer available from the provider.", 404);
+      signal.throwIfAborted();
+      return new IptvStream(this.client.streamAddress(setup, "series", episode.id, episode.extension));
+    }
+    const { setup, item } = await this.cataloguedSource(providerId, contentType, itemId, signal);
+    if (contentType === "live") {
+      if (isIptvProviderHeading(item.name)) throw new AppError("IPTV_CHANNEL_HEADING", "This is a provider section heading. Choose a station from the channel list.", 422);
+      return new IptvStream(this.client.liveAddress(setup, itemId), undefined, true);
+    }
+    let address: string;
+    try { address = await this.client.movieAddress(setup, itemId, signal); }
+    catch (error) {
+      playbackSignal.throwIfAborted();
+      throw new AppError("IPTV_MOVIE_UNAVAILABLE", iptvPublicFailure(error), 502);
+    }
     signal.throwIfAborted();
+    this.checkProvider(providerId);
+    return new IptvStream(address);
+  }
+
+  private checkProvider(providerId: string): void {
+    if (this.closed || this.removed.has(providerId)) throw new AppError("IPTV_NOT_FOUND", "Provider removed or application closing.", 404);
+  }
+
+  private async cataloguedSource(providerId: string, contentType: IptvCatalogueRecord["contentType"], itemId: string, signal: AbortSignal) {
+    this.checkProvider(providerId);
+    const item = await this.persistence.iptvCatalogue({ action: "item", providerId, contentType, itemId }) as IptvCatalogueRecord | null;
+    if (!item) throw new AppError("IPTV_NOT_FOUND", "This item is no longer in the saved catalogue.", 404);
+    const setup = await this.store.readConfiguration(providerId);
+    signal.throwIfAborted();
+    this.checkProvider(providerId);
     if (!setup) throw new AppError("IPTV_NOT_FOUND", "Provider removed.", 404);
-    return new IptvStream(this.client.liveAddress(setup, identity.itemId));
+    if (setup.kind !== "xtream") throw new AppError("IPTV_PLAYBACK_UNAVAILABLE", "Playlist playback is not available yet.", 422);
+    return { setup, item };
+  }
+
+  private async loadSeasons(providerId: string, itemId: string, setup: Extract<IptvSetup, { kind: "xtream" }>, signal: AbortSignal): Promise<XtreamSeason[]> {
+    const cached = this.recentSeries.get(providerId);
+    if (cached?.itemId === itemId && cached.expires > Date.now()) return cached.seasons;
+    let seasons: XtreamSeason[];
+    try { seasons = await this.client.seasons(setup, itemId, signal); }
+    catch (error) { throw new AppError("IPTV_SERIES_UNAVAILABLE", iptvPublicFailure(error), 502); }
+    signal.throwIfAborted();
+    this.checkProvider(providerId);
+    if (this.recentSeries.size >= 8 && !this.recentSeries.has(providerId)) this.recentSeries.delete(this.recentSeries.keys().next().value!);
+    this.recentSeries.set(providerId, { itemId, seasons, expires: Date.now() + 5 * 60000 });
+    return seasons;
   }
 
   async schedule(providerId: string, channelId: string): Promise<IptvChannelSchedule> {
@@ -194,6 +264,19 @@ export class IptvService {
     await this.persistence.iptvCatalogue({ action: "favourite", ...input });
   }
 
+  async searchLoadedGuide(providerId: string, query: string, window: { startUtc: string; endUtc: string }): Promise<IptvCatalogueItem[]> {
+    const index = this.guideIndexes.get(providerId);
+    if (!index?.loaded || Date.now() - index.createdAt >= 3_600_000) return [];
+    const page = await this.catalogue({ providerId, query, programmeWindow: window, contentType: "live", limit: 12 });
+    return page.items;
+  }
+
+  async searchLiveCandidates(providerId: string, terms: readonly string[]): Promise<{ items: IptvCatalogueItem[]; limited: boolean }> {
+    if (!terms.length) return { items: [], limited: false };
+    const rows = await this.persistence.iptvCatalogue({ action: "searchLive", providerId, terms, limit: liveCandidateLimit + 1 }) as IptvCatalogueRecord[];
+    return { items: rows.slice(0, liveCandidateLimit).map(row => catalogueItem(providerId, row)), limited: rows.length > liveCandidateLimit };
+  }
+
   async catalogue(input: z.input<typeof iptvCatalogueSchema>): Promise<IptvPage<IptvCatalogueItem>> {
     const value = iptvCatalogueSchema.parse(input);
     if (value.includeHidden) throw new AppError("IPTV_FILTER_UNAVAILABLE", "Hidden channels are not available in this preview.", 422);
@@ -231,8 +314,15 @@ export class IptvService {
     const last = page.at(-1);
     return {
       snapshotId: snapshot.snapshotId,
-      items: page.map((row) => ({ identity: { providerId: value.providerId, contentType: row.contentType, itemId: row.itemId }, name: row.name, groupId: row.groupId, groupName: row.groupName, channelNumber: row.channelNumber, favourite: row.favourite ?? false, hidden: false })),
+      items: page.map(row => catalogueItem(value.providerId, row)),
       nextCursor: more && last ? Buffer.from(JSON.stringify({ snapshot: snapshot.snapshotId, filter, name: last.nameKey, id: last.itemId, favourite: last.favourite ?? false })).toString("base64url") : null,
     };
   }
+}
+
+function catalogueItem(providerId: string, row: IptvCatalogueRecord): IptvCatalogueItem {
+  return {
+    identity: { providerId, contentType: row.contentType, itemId: row.itemId }, name: row.name,
+    groupId: row.groupId, groupName: row.groupName, channelNumber: row.channelNumber, favourite: row.favourite ?? false, hidden: false,
+  };
 }

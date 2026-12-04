@@ -36,6 +36,9 @@ foreach ($source in $allSources) {
   }
 }
 
+& node (Join-Path $PSScriptRoot "patch-libmpv-runtime.mjs")
+if ($LASTEXITCODE -ne 0) { throw "LIBMPV_SOURCE_PATCH_FAILED" }
+
 [ordered]@{
   status = "ready"
   lock = $lockPath

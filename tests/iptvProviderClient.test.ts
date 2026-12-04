@@ -3,6 +3,32 @@ import { IptvProviderClient, jsonArray } from "../src/main/services/iptvProvider
 
 async function collect(response: Response) { const rows = []; for await (const row of jsonArray(response)) rows.push(row); return rows; }
 describe("streaming provider catalogue boundary", () => {
+  it("uses Xtream containers and groups episodes by season while removing private text", async () => {
+    const setup = { kind: "xtream" as const, name: "Test", address: "https://provider.test/panel/player_api.php", username: "viewer/tag", password: "secret#pass" };
+    const client = new IptvProviderClient(async (input) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe("/panel/player_api.php");
+      expect(url.searchParams.get("username")).toBe(setup.username);
+      if (url.searchParams.get("action") === "get_vod_info") {
+        expect(url.searchParams.get("vod_id")).toBe("9");
+        return Response.json({ movie_data: { container_extension: "MKV", direct_source: "https://private.test/ignored" } });
+      }
+      expect(url.searchParams.get("series_id")).toBe("4");
+      return Response.json({ seasons: [{ season_number: 2, name: "Returns" }], episodes: {
+        2: [{ id: "8", episode_num: "4", title: "<b>Late</b> secret#pass https://private.test/x", container_extension: "ts" },
+          { id: 7, episode_num: 1, title: "First", container_extension: "../../../bad" }],
+        0: [{ id: 6, episode_num: 1, title: "Special" }],
+      } });
+    });
+    const signal = new AbortController().signal;
+    expect(await client.movieAddress(setup, "9", signal)).toBe("https://provider.test/panel/movie/viewer%2Ftag/secret%23pass/9.mkv");
+    const seasons = await client.seasons(setup, "4", signal);
+    expect(seasons.map(season => [season.number, season.name])).toEqual([[0, "Specials"], [2, "Returns"]]);
+    expect(seasons[1].episodes).toEqual([
+      { id: "7", number: 1, name: "First", extension: "mp4" },
+      { id: "8", number: 4, name: "Late [private] [provider link]", extension: "ts" },
+    ]);
+  });
   it("retries an empty section when categories exist, without duplicating the other sections", async () => {
     let movieAttempts = 0;
     const client = new IptvProviderClient(async (url) => {

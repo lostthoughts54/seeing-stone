@@ -62,7 +62,7 @@ const dependencies = [...artifactsByOwner.entries()].map(([owner, artifacts]) =>
       ? ["Visual Studio Community 18.8.0 MSVC x64", "Windows SDK 10.0.28000.0", "node-gyp 12.4.0", "node-addon-api 8.5.0"]
       : [sourceLock.toolchain.msys2Environment, ...sourceLock.toolchain.packages],
     requiredRuntimeDlls: artifacts.map((artifact) => artifact.filename),
-    patches: sourceLock.patches,
+    patches: isMpv ? sourceLock.patches : [],
     buildScripts,
   };
 }).sort((left, right) => left.owner.localeCompare(right.owner));

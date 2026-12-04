@@ -25,7 +25,7 @@ export class PlaybackReportingService {
   ) {}
 
   async acceptAuthoritativeEvent(event: AuthoritativePlaybackEvent): Promise<void> {
-    // Live IPTV has no durable position and must never report to Jellyfin.
+    // IPTV playback belongs to the provider and never reports to Jellyfin.
     if (event.iptvIdentity) return;
     if (event.contentKind === "live-tv") {
       try {

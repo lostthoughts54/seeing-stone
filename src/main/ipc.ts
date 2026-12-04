@@ -1,5 +1,8 @@
-import { app, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from "electron";
+import { app, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
+import { SPORTS_IPC, sportsCandidateSchema, sportsFeedWebsiteSchema, sportsFindSchema, sportsImportSchema, sportsScheduleRequestSchema, sportsScheduleSettingsSchema } from "../shared/sports";
+import { SportsHubService } from "./services/sportsHub";
+import type { SportsScheduleService } from "./services/sportsSchedule";
 import {
   IPC,
   type CleanMachineDiagnosticActionResult,
@@ -83,8 +86,10 @@ import type { TrickplayService } from "./services/trickplay";
 import type { YouTubeRoomService } from "./services/youtubeRooms";
 import type { PlayerFeaturesService } from "./services/playerFeatures";
 import { featureIpc, featureInputSchema } from "../shared/playerFeatures";
-import { IPTV_IPC, iptvSetupSchema, iptvProviderInputSchema, iptvCatalogueSchema, iptvGroupsSchema, iptvPlaybackSchema, iptvScheduleSchema, iptvPosterSchema, iptvFavouriteSchema } from "../shared/iptv";
+import { IPTV_IPC, iptvSetupSchema, iptvProviderInputSchema, iptvCatalogueSchema, iptvGroupsSchema, iptvPlaybackSchema, iptvScheduleSchema, iptvPosterSchema, iptvFavouriteSchema, iptvSeriesSchema } from "../shared/iptv";
+import type { IptvRecordingService } from "./services/iptvRecording";
 import type { IptvService } from "./services/iptvService";
+import type { RtxVideoService } from "./services/rtxVideo";
 
 type Handler<T> = (input: unknown) => Promise<T> | T;
 
@@ -181,6 +186,9 @@ export function registerIpcHandlers(
   playerFeatures?: PlayerFeaturesService,
   iptv?: IptvService,
   isShuttingDown: () => boolean = () => false,
+  rtxVideo?: RtxVideoService,
+  sportsSchedule?: SportsScheduleService,
+  iptvRecording?: IptvRecordingService,
 ): void {
   const register = <T>(channel: string, handler: Handler<T>): void => {
     ipcMain.handle(channel, async (event, input) => {
@@ -200,7 +208,20 @@ export function registerIpcHandlers(
     return iptv;
   };
   register(IPTV_IPC.setup, (input) => requireIptv().setup(iptvSetupSchema.parse(input)));
+  register(IPTV_IPC.startRecording, (input) => {
+    const { playbackId } = playbackIdSchema.strict().parse(input);
+    const active = playback.getState();
+    if (!iptvRecording || active.playbackId !== playbackId || active.iptvIdentity?.contentType !== "live") {
+      throw new AppError("IPTV_RECORDING_UNAVAILABLE", "Open a Direct IPTV live channel to record it.", 422);
+    }
+    return iptvRecording.start(playbackId);
+  });
+  register(IPTV_IPC.stopRecording, (input) => {
+    emptySchema.strict().parse(input ?? {});
+    return iptvRecording?.stop();
+  });
   register(IPTV_IPC.poster, (input) => requireIptv().poster(iptvPosterSchema.parse(input)));
+  register(IPTV_IPC.series, (input) => requireIptv().series(iptvSeriesSchema.parse(input)));
   register(IPTV_IPC.favourite, (input) => requireIptv().favourite(iptvFavouriteSchema.parse(input)));
   register(IPTV_IPC.schedule, (input) => { const value = iptvScheduleSchema.parse(input); return requireIptv().schedule(value.providerId, value.channelId); });
   register(IPTV_IPC.play, (input) => {
@@ -214,6 +235,36 @@ export function registerIpcHandlers(
   register(IPTV_IPC.refresh, (input) => requireIptv().refresh(iptvProviderInputSchema.parse(input).providerId));
   register(IPTV_IPC.catalogue, (input) => requireIptv().catalogue(iptvCatalogueSchema.parse(input)));
   register(IPTV_IPC.groups, (input) => { const value = iptvGroupsSchema.parse(input); return requireIptv().groups(value.providerId, value.contentType); });
+
+  const sports = iptv && playbackCommands ? new SportsHubService(api, iptv, playbackCommands) : null;
+  const requireSports = () => {
+    if (!sports) throw new AppError("SPORTS_UNAVAILABLE", "Sports Hub is unavailable.", 503);
+    return sports;
+  };
+  register(SPORTS_IPC.importSchedule, (input) => requireSports().importSchedule(sportsImportSchema.parse(input).text));
+  const requireSportsSchedule = () => {
+    if (!sportsSchedule) throw new AppError("SPORTS_FEED_UNAVAILABLE", "Automatic sports schedules are unavailable.", 503);
+    return sportsSchedule;
+  };
+  register(SPORTS_IPC.schedule, async (input) => {
+    const hub = requireSports();
+    const result = await requireSportsSchedule().state(sportsScheduleRequestSchema.parse(input));
+    hub.setAutomaticEvents(result.events);
+    return result;
+  });
+  register(SPORTS_IPC.settings, async (input) => {
+    const hub = requireSports();
+    const value = sportsScheduleSettingsSchema.parse(input);
+    await requireSportsSchedule().update(value);
+    if (value.action !== "interval") hub.setAutomaticEvents([]);
+  });
+  register(SPORTS_IPC.openFeedWebsite, async (input) => {
+    const { source } = sportsFeedWebsiteSchema.parse(input);
+    await shell.openExternal(source === "guide" ? "https://epgtalk.com/" : "https://bigballsdata.com/pricing");
+  });
+  register(SPORTS_IPC.find, (input) => requireSports().find(sportsFindSchema.parse(input).eventId));
+  register(SPORTS_IPC.verify, (input) => requireSports().verify(sportsCandidateSchema.parse(input)));
+  register(SPORTS_IPC.tune, (input) => requireSports().tune(sportsCandidateSchema.parse(input)));
 
   register(featureIpc.command, (input) => {
     if (!playerFeatures) throw new AppError("FEATURES_UNAVAILABLE", "Player features are unavailable.", 503);
@@ -370,6 +421,14 @@ export function registerIpcHandlers(
     const value = liveTvCreateRecordingSchema.parse(input);
     await api.createLiveTvRecording(value.programId, value.series, value.options);
   });
+  register(IPC.liveTvRecordCurrent, (input) => {
+    const { playbackId } = playbackIdSchema.strict().parse(input);
+    const active = playback.getState();
+    if (active.playbackId !== playbackId || active.contentKind !== "live-tv" || active.iptvIdentity || !active.itemId) {
+      throw new AppError("LIVE_TV_RECORDING_UNAVAILABLE", "Open a Jellyfin live channel to record its current program.", 422);
+    }
+    return api.recordCurrentLiveTvProgram(active.itemId);
+  });
   register(IPC.liveTvUpdateSchedule, async (input) => {
     const value = liveTvUpdateScheduleSchema.parse(input);
     await api.updateLiveTvSchedule(value.id, value.series, value.options);
@@ -508,9 +567,6 @@ export function registerIpcHandlers(
   register(IPC.playbackSeek, (input) => {
     const value = playbackSeekSchema.strict().parse(input);
     if (playbackCommands) return playbackCommands.seek(value.playbackId, value.positionTicks, "local-user");
-    if (playback.getState().contentKind === "live-tv") {
-      throw new AppError("LIVE_TV_SEEK_UNAVAILABLE", "Use Go Live to return to the current live edge.", 422);
-    }
     if (syncPlay?.isJoined()) return syncPlay.requestSeek(value.positionTicks);
     return playback.seek(value.playbackId, value.positionTicks, { origin: "local-user" });
   });
@@ -578,6 +634,16 @@ export function registerIpcHandlers(
     } as const;
   };
   register(IPC.playbackGetAdapterPreference, adapterPreference);
+  register(IPC.playbackGetRtxVideoPreference, (input) => {
+    emptySchema.strict().parse(input ?? {});
+    if (!rtxVideo) throw new AppError("PLAYER_PREFERENCES_UNAVAILABLE", "Video upscaling settings are unavailable.", 503);
+    return rtxVideo.get();
+  });
+  register(IPC.playbackSetRtxVideoPreference, (input) => {
+    const { mode } = z.object({ mode: z.enum(["auto", "off"]) }).strict().parse(input);
+    if (!rtxVideo) throw new AppError("PLAYER_PREFERENCES_UNAVAILABLE", "Video upscaling settings are unavailable.", 503);
+    return rtxVideo.setMode(mode);
+  });
   register(IPC.playbackSetAdapterPreference, async (input) => {
     if (!playerPreferences) throw new AppError("PLAYER_PREFERENCES_UNAVAILABLE", "Player preferences are unavailable.", 503);
     const { mode } = playbackAdapterPreferenceSchema.strict().parse(input);

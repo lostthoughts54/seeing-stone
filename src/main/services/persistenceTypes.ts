@@ -26,6 +26,7 @@ export type IptvCatalogueOperation =
   | { action: "status"; providerId: string }
   | { action: "item"; providerId: string; contentType: IptvCatalogueRecord["contentType"]; itemId: string }
   | { action: "groups"; providerId: string; contentType: IptvCatalogueRecord["contentType"] }
+  | { action: "searchLive"; providerId: string; terms: readonly string[]; limit: number }
   | { action: "page"; providerId: string; snapshotId: string; contentType: IptvCatalogueRecord["contentType"]; query: string; groupId: string | null; afterName: string | null; afterId: string | null; limit: number; favouritesOnly?: boolean; afterFavourite?: boolean; programmeChannelIds?: string[] };
 
 /** Main/worker only. The complete setup (including credential-bearing URLs) is encrypted. */

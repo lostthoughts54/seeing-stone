@@ -206,6 +206,11 @@ export interface PlaybackDiagnostics {
   /** Source frame rate and the player's current output estimate, in frames per second. */
   sourceFps?: number | null;
   estimatedFps?: number | null;
+  /** Actual SDR presentation size; distinct from the source resolution. */
+  outputWidth?: number | null;
+  outputHeight?: number | null;
+  presentationFps?: number | null;
+  resolutionFallbackReason?: string | null;
   renderFallbackUsed?: boolean;
 }
 
@@ -253,6 +258,8 @@ export interface PlaybackState {
   seekable: boolean;
   /** null means ordinary seek rules; 0 means progressive playback has not confirmed a BOF range. */
   seekableUntilTicks: number | null;
+  /** Contiguous part of the current live tune that the player can rewind or scrub through. */
+  liveSeekRange?: { startTicks: number; endTicks: number };
   /** Effective mpv volume on a 0-100 scale. */
   volume: number;
   fullscreen: boolean;
@@ -373,6 +380,12 @@ export interface LiveTvScheduleOptions {
   keepUpTo?: number | null;
 }
 export interface LiveTvCreateRecordingInput { programId: string; series: boolean; options?: LiveTvScheduleOptions }
+export interface LiveTvCurrentRecording {
+  programId: string;
+  programName: string;
+  endUtc: string;
+  alreadyScheduled: boolean;
+}
 export interface LiveTvUpdateScheduleInput { id: string; series: boolean; options: LiveTvScheduleOptions }
 export interface LiveTvCancelScheduleInput { id: string; series: boolean }
 export interface LiveTvDeleteRecordingInput { recordingId: string }
@@ -597,6 +610,11 @@ export interface PlaybackAdapterPreference {
   restartRequired: boolean;
 }
 export interface PlaybackAdapterPreferenceInput { mode: PlayerAdapterMode }
+export interface RtxVideoPreference {
+  mode: "auto" | "off";
+  status: "idle" | "off" | "waiting" | "unsupported" | "not-needed" | "requested" | "enabled" | "fallback";
+  scale: number;
+}
 export type CleanMachineDiagnosticStatus = "pass" | "warning" | "fail" | "not-run";
 export type CleanMachineDiagnosticCheckId =
   | "windows-platform"
@@ -915,6 +933,7 @@ export interface JellyfinBridge {
     getTimers(): Promise<LiveTvTimer[]>;
     getSeriesTimers(): Promise<LiveTvSeriesTimer[]>;
     createRecording(input: LiveTvCreateRecordingInput): Promise<void>;
+    recordCurrent(input: PlaybackIdInput): Promise<LiveTvCurrentRecording>;
     updateSchedule(input: LiveTvUpdateScheduleInput): Promise<void>;
     cancelSchedule(input: LiveTvCancelScheduleInput): Promise<void>;
     deleteRecording(input: LiveTvDeleteRecordingInput): Promise<void>;
@@ -972,6 +991,8 @@ export interface JellyfinBridge {
     getState(): Promise<PlaybackState>;
     setViewport(input: PlaybackViewportInput): Promise<{ embedded: boolean }>;
     getAdapterPreference(): Promise<PlaybackAdapterPreference>;
+    getRtxVideoPreference(): Promise<RtxVideoPreference>;
+    setRtxVideoPreference(input: { mode: RtxVideoPreference["mode"] }): Promise<RtxVideoPreference>;
     setAdapterPreference(input: PlaybackAdapterPreferenceInput): Promise<PlaybackAdapterPreference>;
     subscribe(listener: (state: PlaybackState) => void): () => void;
   };
@@ -1054,6 +1075,7 @@ export const IPC = {
   liveTvGetTimers: "live-tv:get-timers",
   liveTvGetSeriesTimers: "live-tv:get-series-timers",
   liveTvCreateRecording: "live-tv:create-recording",
+  liveTvRecordCurrent: "live-tv:record-current",
   liveTvUpdateSchedule: "live-tv:update-schedule",
   liveTvCancelSchedule: "live-tv:cancel-schedule",
   liveTvDeleteRecording: "live-tv:delete-recording",
@@ -1103,6 +1125,8 @@ export const IPC = {
     playbackGetState: "playback:get-state",
     playbackSetViewport: "playback:set-viewport",
     playbackGetAdapterPreference: "playback:get-adapter-preference",
+    playbackGetRtxVideoPreference: "playback:get-rtx-video-preference",
+    playbackSetRtxVideoPreference: "playback:set-rtx-video-preference",
     playbackSetAdapterPreference: "playback:set-adapter-preference",
   playbackStateChanged: "playback:state-changed",
   sessionPanelGetSolo: "session-panel:get-solo",

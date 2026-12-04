@@ -81,6 +81,12 @@ import { PlayerFeaturesService } from "./services/playerFeatures";
 import { featureIpc } from "../shared/playerFeatures";
 import { IptvProviderStore } from "./services/iptvProviderStore";
 import { IptvService } from "./services/iptvService";
+import { IptvRecordingService } from "./services/iptvRecording";
+import { PlaybackProxy } from "./services/playbackProxy";
+import { IPTV_RECORDING_CHANGED } from "../shared/iptv";
+import { SportsScheduleService, SportsScheduleStore } from "./services/sportsSchedule";
+import { BigBallsSportsScheduleProvider } from "./services/sportsScheduleProvider";
+import { RtxVideoService } from "./services/rtxVideo";
 
 registerPrivilegedSchemes();
 app.enableSandbox();
@@ -106,6 +112,7 @@ let activeSmartDownloads: SmartDownloadService | null = null;
 let activeYouTubeRooms: YouTubeRoomService | null = null;
 let activePlayerFeatures: PlayerFeaturesService | null = null;
 let activeIptv: IptvService | null = null;
+let activeIptvRecording: IptvRecordingService | null = null;
 let persistenceClosing = false;
 let shutdownPromise: Promise<void> | null = null;
 let shuttingDown = false;
@@ -145,7 +152,8 @@ function shutdownApplication(): Promise<void> {
   const stopPlayback = Promise.all([stopSyncPlay, stopFeatures]).then(() => playback?.clear().catch(() => undefined));
   const stopSynchronization = stopPlayback.then(() => activeSynchronization?.shutdown().catch(() => undefined));
   const stopCompanion = companion ? companion.shutdown().catch(() => undefined) : Promise.resolve();
-  const stopIptv = activeIptv?.shutdown().catch(() => undefined);
+  const stopIptv = Promise.resolve(activeIptvRecording?.stop()).catch(() => undefined)
+    .then(() => activeIptv?.shutdown().catch(() => undefined));
   shutdownPromise = Promise.all([stopDownloads, stopSynchronization, stopYouTube, stopCompanion, stopIptv]).then(() => activePersistence?.close()).finally(() => {
     videoHost?.destroy();
     persistenceClosing = true;
@@ -190,6 +198,8 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
   persistence = new SqlitePersistenceService(app.getPath("userData"), persistenceWorkerPath);
   await persistence.open();
   const applicationPreferences = new ApplicationPreferencesService(persistence);
+  const rtxVideo = new RtxVideoService(app.getPath("userData"));
+  await rtxVideo.initialize();
   const rendererSession = hardenSession(applicationId);
   const identity = await new DeviceIdentityService(
     app.getPath("userData"),
@@ -198,6 +208,8 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
     app.getVersion(),
   ).get();
   const sessionProtector = createSafeStorageProtector();
+  const sportsSchedule = new SportsScheduleService(new BigBallsSportsScheduleProvider(),
+    new SportsScheduleStore(app.getPath("userData"), sessionProtector));
   activeIptv = new IptvService(new IptvProviderStore(persistence, sessionProtector), persistence);
   const sessionStore = new SecureSessionStore(app.getPath("userData"), sessionProtector);
   const api = new JellyfinApi(identity, sessionStore, async (url) => { await shell.openExternal(url); });
@@ -242,6 +254,23 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
   const playbackQueue = new PlaybackQueueStore();
   const playbackContinuation = new DefaultPlaybackContinuationResolver(playbackQueue, api);
   const playbackSource = new PlaybackSessionService(api, localPlayback, persistence, playbackContinuation, downloadManager, activeIptv);
+  activeIptvRecording = new IptvRecordingService(
+    mediaProbeRuntime?.executable ?? legacyRuntime?.executable ?? null,
+    playbackSource,
+    new PlaybackProxy(playbackSource),
+    async () => {
+      const date = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const result = await dialog.showSaveDialog(mainWindow!, {
+        title: "Save IPTV recording",
+        defaultPath: join(app.getPath("videos"), `IPTV recording ${date}.mkv`),
+        filters: [{ name: "Matroska video", extensions: ["mkv"] }],
+      });
+      return result.canceled ? null : result.filePath ?? null;
+    },
+    (update) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPTV_RECORDING_CHANGED, update);
+    },
+  );
   offlineSynchronization = new OfflineSynchronizationService(api, persistence, logger);
   offlineSynchronization.activate();
   const playbackReporting = new PlaybackReportingService(api, offlineSynchronization, logger);
@@ -325,6 +354,7 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
         libmpvCapability.artifacts.nativeAddonPath,
         libmpvCapability.clientApiVersion!,
         libMpvDiagnostics,
+        rtxVideo,
       );
       const host = new LibMpvHost(libmpvCapability, bridge);
       initialRoute = {
@@ -387,7 +417,7 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
     const current = api.getAuthenticatedContext();
     if (current.serverId !== identity.serverId || current.userId !== identity.userId) return null;
     return item ? materializeCachedMediaItem(item, head) : null;
-  });
+  }, (identity) => playbackSource.assertIptvTuneAvailable(identity));
   const playbackMetadata = new PlaybackMetadataService(api);
   const trickplay = new TrickplayService(api, (playbackId) => playbackSource.getActiveResourceContext(playbackId));
   playbackMetadata.setPlaybackState(playback.getState());
@@ -596,6 +626,9 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
     activePlayerFeatures,
     activeIptv,
     () => shuttingDown,
+    rtxVideo,
+    sportsSchedule,
+    activeIptvRecording,
   );
   await mainWindow.loadURL(APP_URL);
   if (process.argv.includes("--open-iptv") || process.argv.includes("--iptv-beta")) {

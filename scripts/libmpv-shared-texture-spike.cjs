@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { readFileSync, writeFileSync, mkdirSync } = require("node:fs");
 const { join, resolve } = require("node:path");
 const { app, BrowserWindow, ipcMain, sharedTexture } = require("electron");
 
@@ -16,14 +16,17 @@ if (forcedScale !== null) {
   assert.ok(Number.isFinite(forcedScale) && forcedScale >= 0.5 && forcedScale <= 4, "Invalid forced device scale factor.");
   app.commandLine.appendSwitch("force-device-scale-factor", String(forcedScale));
 }
-const fixturePath = resolve(root, "assets", "fixtures", "libmpv-h264-gate.mp4");
+const textures4k = process.argv.includes("--4k-textures");
+const fixtureArgument = process.argv.find(argument => argument.startsWith("--fixture="));
+const fixturePath = fixtureArgument ? resolve(fixtureArgument.slice("--fixture=".length))
+  : resolve(root, "assets", "fixtures", "libmpv-h264-gate.mp4");
 const producer = realVideo
   ? new addon.LibMpvVideoProducer({
       libraryPath: resolve(root, ".runtime", "libmpv", "libmpv-2.dll"),
       angleDirectory: resolve(root, "node_modules", "electron", "dist"),
       sourcePath: fixturePath,
-      width: 1280,
-      height: 720,
+      width: textures4k ? 3840 : 1280,
+      height: textures4k ? 2160 : 720,
       poolSize: 3,
     })
   : new addon.SyntheticTextureProducer({ width: 1280, height: 720, poolSize: 3 });
@@ -239,10 +242,15 @@ async function runAutomatedAcceptance() {
       controllerSurface,
     } : {}),
   };
-  if (realVideo) {
+  if (realVideo && !textures4k && !fixtureArgument) {
     const scaleLabel = String(forcedScale ?? "system").replace(".", "-");
     writeFileSync(resolve(root, "native", "libmpv-runtime", `real-video-gate-result-scale-${scaleLabel}.json`),
       `${JSON.stringify(result, null, 2)}\n`, "utf8");
+  } else if (textures4k) {
+    const directory = resolve(root, "artifacts", "4k-playback");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(resolve(directory, "shared-texture-result.json"), JSON.stringify({ ...result,
+      physical4kCertified: false }, null, 2));
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   app.quit();

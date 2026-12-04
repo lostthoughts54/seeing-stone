@@ -1,0 +1,8 @@
+{
+  "name": "ANGLE device-query capability detection",
+  "rationale": "Electron ANGLE exposes device-query on its client extension list, not its display list. The existing function-pointer checks and successful eglQueryDisplayAttribEXT / eglQueryDeviceAttribEXT calls below remain mandatory.",
+  "target": "mpv-0.41.0/video/out/opengl/hwdec_d3d11egl.c",
+  "originalSha256": "d48bd382209fdd7a0641e12d68386c8b8b763f0a687af5860bccae179452074c",
+  "patchedSha256": "48cab405b0f56e8bf106f91f4dec50a5311f7b9694655acb6df4d825bfe39f17",
+  "remove": "        !gl_check_extension(exts, \"EGL_EXT_device_query\") ||\n"
+}

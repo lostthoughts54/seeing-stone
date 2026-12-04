@@ -12,12 +12,12 @@
     "offscreenCanvas": true
   },
   "frames": {
-    "transferred": 167,
-    "presented": 167,
-    "released": 167,
-    "lastSequence": 167,
+    "transferred": 159,
+    "presented": 159,
+    "released": 159,
+    "lastSequence": 159,
     "maxOutstanding": 3,
-    "maxPresentationMilliseconds": 42.09999996423721
+    "maxPresentationMilliseconds": 1.4000000059604645
   },
   "geometry": {
     "initial": {
@@ -66,19 +66,22 @@
     }
   },
   "native": {
-    "renderedFrames": 167,
-    "droppedFrames": 211,
+    "renderedFrames": 160,
+    "droppedFrames": 0,
+    "poolStalls": 120,
     "readbackFrames": 0,
     "readbackFailures": 0,
     "outstandingFrames": 0,
     "poolSize": 3,
+    "width": 1280,
+    "height": 720,
     "unusable": false
   },
   "continuousCpuReadback": false,
   "bitmapIpc": false,
   "fixtureSha256": "82680303c637abee267fb034bab55aa695d160d5de56f89c231554ecf4a80cd6",
-  "librarySha256": "54daa7517e01c3fdf1a2a13c0f0e2d2ceb28c7a507fa941b7a4159978b781dcf",
-  "nativeAddonSha256": "f41e6acfe24a9f732a5a16280ad406c06f5d909e46beba7805a462abe1b59564",
+  "librarySha256": "722476f669e27d924a0f0ee2b63803c0e041b092d710e53f5adcae5fad535626",
+  "nativeAddonSha256": "9e1e9650a44179476e07734e9ace6da24e628dce1dbb3f4b115044d0dbc6573d",
   "realVideoRenderedThroughMpvRenderApi": true,
   "hwdec": "no-conservative-gate",
   "controllerSurface": {

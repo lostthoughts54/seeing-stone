@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { registerIpcHandlers, type UpdateCheckerController } from "../src/main/ipc";
 import { IPC } from "../src/shared/contracts";
+import type { RtxVideoService } from "../src/main/services/rtxVideo";
 import { IPTV_IPC } from "../src/shared/iptv";
+import { SPORTS_IPC } from "../src/shared/sports";
 
 type RegisteredHandler = (event: unknown, input?: unknown) => Promise<unknown>;
 
-function createHarness(options: { updates?: UpdateCheckerController; isShuttingDown?: () => boolean; playerPreferences?: { get: () => Promise<{ adapterMode?: "legacy" | "embedded" | "libmpv" }>; setAdapterMode: (mode: "legacy" | "embedded" | "libmpv") => Promise<void> | void }; adapterSelectionAvailable?: boolean } = {}) {
+function createHarness(options: { rtxVideo?: Pick<RtxVideoService, "get" | "setMode">; updates?: UpdateCheckerController; isShuttingDown?: () => boolean; playerPreferences?: { get: () => Promise<{ adapterMode?: "legacy" | "embedded" | "libmpv" }>; setAdapterMode: (mode: "legacy" | "embedded" | "libmpv") => Promise<void> | void }; adapterSelectionAvailable?: boolean; sportsAvailable?: boolean } = {}) {
   const handlers = new Map<string, RegisteredHandler>();
   const frame = { url: "app://bundle/index.html" };
   const webContents = {
@@ -44,6 +46,7 @@ function createHarness(options: { updates?: UpdateCheckerController; isShuttingD
     getLiveTvRecordings: vi.fn(),
     getLiveTvTimers: vi.fn(),
     getLiveTvSeriesTimers: vi.fn(),
+    recordCurrentLiveTvProgram: vi.fn(),
     createLiveTvRecording: vi.fn(),
     updateLiveTvSchedule: vi.fn(),
     cancelLiveTvSchedule: vi.fn(),
@@ -161,7 +164,7 @@ function createHarness(options: { updates?: UpdateCheckerController; isShuttingD
     undefined,
     cleanMachineDiagnostics as never,
     undefined,
-    undefined,
+    (options.sportsAvailable ? {} : undefined) as never,
     trailerWindow,
     smartDownloads as never,
     playbackMetadata as never,
@@ -170,14 +173,31 @@ function createHarness(options: { updates?: UpdateCheckerController; isShuttingD
     options.updates,
     undefined,
     playerFeatures as never,
-    undefined,
+    (options.sportsAvailable ? {} : undefined) as never,
     options.isShuttingDown,
+    options.rtxVideo as RtxVideoService | undefined,
   );
   const validEvent = { sender: webContents, senderFrame: frame };
   return { handlers, frame, webContents, window, api, artwork, playback, downloads, synchronization, downloadLocation, syncPlay, cleanMachineDiagnostics, trailerWindow, smartDownloads, playbackMetadata, trickplay, playerFeatures, login, getSafeSession, validEvent };
 }
 
 describe("IPC authorization and allowlist", () => {
+  it("restricts RTX preferences to the app frame and the Auto/Off allowlist", async () => {
+    const value = { mode: "auto", status: "idle", scale: 1 } as const;
+    const rtxVideo = { get: vi.fn(() => value), setMode: vi.fn(async () => value) };
+    const { handlers, validEvent } = createHarness({ rtxVideo });
+    const set = handlers.get(IPC.playbackSetRtxVideoPreference)!;
+    const get = handlers.get(IPC.playbackGetRtxVideoPreference)!;
+    expect(await set({ ...validEvent, senderFrame: {} }, { mode: "off" })).toMatchObject({ ok: false });
+    expect(await get({ ...validEvent, sender: {} })).toMatchObject({ ok: false });
+    for (const input of [{ mode: "custom" }, { mode: "auto", vf: "arbitrary-filter" }, {}]) {
+      expect(await set(validEvent, input)).toMatchObject({ ok: false });
+    }
+    expect(rtxVideo.setMode).not.toHaveBeenCalled();
+    expect(await set(validEvent, { mode: "off" })).toMatchObject({ ok: true });
+    expect(rtxVideo.setMode).toHaveBeenCalledWith("off");
+    expect(await get(validEvent)).toEqual({ ok: true, data: value });
+  });
   it("restricts every updater action to the main app frame and rejects arbitrary inputs", async () => {
     const updates = { getState: vi.fn(), check: vi.fn(), install: vi.fn(), defer: vi.fn() };
     const { handlers, validEvent } = createHarness({ updates });
@@ -303,8 +323,22 @@ describe("IPC authorization and allowlist", () => {
       IPC.youtubeRoomsChanged,
       IPC.companionChanged,
     ].includes(channel));
-    expect([...handlers.keys()].sort()).toEqual([...invokeChannels, "player-features:intent", ...Object.values(IPTV_IPC)].sort());
+    expect([...handlers.keys()].sort()).toEqual([...invokeChannels, "player-features:intent", ...Object.values(IPTV_IPC), ...Object.values(SPORTS_IPC)].sort());
     expect([...handlers.keys()].join(" ")).not.toMatch(/report|sessions\/playing|request|fetch|filesystem|shell|command/i);
+  });
+
+  it("authorizes Sports Hub imports and accepts only opaque tune candidates", async () => {
+    const { handlers, validEvent } = createHarness({ sportsAvailable: true });
+    const importSchedule = handlers.get(SPORTS_IPC.importSchedule)!;
+    const tune = handlers.get(SPORTS_IPC.tune)!;
+    const text = JSON.stringify({ events: [{ id: "test-game", league: "ncaaf", away: "Alabama", home: "Georgia",
+      startUtc: "2027-10-02T19:30:00Z", broadcasts: [{ network: "FOX", coverage: "national" }] }] });
+    expect(await importSchedule({ ...validEvent, senderFrame: {} }, { text })).toMatchObject({ ok: false, error: { code: "UNAUTHORIZED_IPC" } });
+    expect(await importSchedule(validEvent, { text })).toMatchObject({ ok: true, data: [{ id: "test-game" }] });
+    expect(await tune(validEvent, { eventId: "test-game", candidateId: "135fc841-d162-4582-8ee7-9b5eefd8fb2e", streamUrl: "https://example.test/live" }))
+      .toMatchObject({ ok: false, error: { code: "INVALID_INPUT" } });
+    expect(await tune(validEvent, { eventId: "test-game", candidateId: "135fc841-d162-4582-8ee7-9b5eefd8fb2e" }))
+      .toMatchObject({ ok: false, error: { code: "SPORTS_SELECTION_CHANGED" } });
   });
 
   it("allows the production main frame and rejects extra privileged fields before service invocation", async () => {
@@ -522,6 +556,16 @@ describe("IPC authorization and allowlist", () => {
     playback.loadItem.mockResolvedValue({ playbackId: "playback-1" });
     await expect(handlers.get(IPC.playbackStartLive)?.(validEvent, { channelId: "channel-1" })).resolves.toMatchObject({ ok: true });
     expect(playback.loadItem).toHaveBeenCalledWith("channel-1", "start-over", { origin: "local-user" });
+
+    const playbackId = "11111111-1111-4111-8111-111111111111";
+    playback.getState.mockReturnValue({ playbackId, itemId: "channel-1", contentKind: "live-tv" });
+    const recordCurrent = handlers.get(IPC.liveTvRecordCurrent)!;
+    await expect(recordCurrent(validEvent, { playbackId, channelId: "channel-2" })).resolves.toMatchObject({ ok: false });
+    await expect(recordCurrent(validEvent, { playbackId: "22222222-2222-4222-8222-222222222222" }))
+      .resolves.toMatchObject({ ok: false, error: { code: "LIVE_TV_RECORDING_UNAVAILABLE" } });
+    expect(api.recordCurrentLiveTvProgram).not.toHaveBeenCalled();
+    await expect(recordCurrent(validEvent, { playbackId })).resolves.toMatchObject({ ok: true });
+    expect(api.recordCurrentLiveTvProgram).toHaveBeenCalledWith("channel-1");
   });
 
   it("exposes only narrow Watchparty intents and rejects renderer-authored telemetry", async () => {

@@ -1,8 +1,10 @@
 import { dirname } from "node:path";
-import { BrowserWindow, type IpcMain, sharedTexture } from "electron";
+import { BrowserWindow, type IpcMain, screen, sharedTexture } from "electron";
 import { AppError } from "./errors";
+import type { RtxVideoService } from "./rtxVideo";
 import { logger } from "./logger";
 import { isStrictlyNewerFrameSequence } from "./libMpvFrameOrder";
+import { libMpvOutputSize, type VideoOutputSize } from "./libMpvOutputSize";
 import {
   LibMpvDiagnosticLog,
   type LibMpvDiagnosticSettings,
@@ -30,6 +32,7 @@ export const LIBMPV_PRESENTER_IPC = Object.freeze({
   recover: "seeing-stone:libmpv-presenter-recover",
   textureLifecycle: "seeing-stone:libmpv-presenter-texture-lifecycle",
   error: "seeing-stone:libmpv-presenter-error",
+  viewportRefresh: "seeing-stone:libmpv-viewport-refresh",
 });
 
 interface NativeFrame {
@@ -45,6 +48,8 @@ interface NativeFrame {
 }
 
 interface NativeStats {
+  width: number;
+  height: number;
   renderedFrames: number;
   droppedFrames: number;
   readbackFrames?: number;
@@ -69,6 +74,7 @@ interface NativeProducer {
   getProperty(name: string): unknown;
   drainDiagnostics(): NativeDiagnosticEvent[];
   setSuspended(suspended: boolean): void;
+  resize(width: number, height: number): Promise<void>;
   getStats(): NativeStats;
   destroy(): void;
 }
@@ -92,6 +98,7 @@ interface NativeAddon {
     cpuReadback: boolean;
     startPositionSeconds: number;
     startPaused: boolean;
+    liveTimeshift?: boolean;
   }) => NativeProducer;
 }
 
@@ -156,6 +163,19 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
   private lastDiagnosticSignature = "";
   private readonly diagnosticLog: LibMpvDiagnosticLog | null;
   private readonly sharedTextureSlots: SharedTextureSlotLifecycle;
+  private outputSize: VideoOutputSize = { width: 1920, height: 1080 };
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizing = false;
+  private failedSize: string | null = null;
+  private resolutionFallbackReason: string | null = null;
+  private presentedFrames = 0;
+  private presentationTimes: number[] = [];
+
+  private readonly onDisplayChanged = (): void => {
+    if (this.destroyed || this.window.isDestroyed()) return;
+    this.window.webContents.send(LIBMPV_PRESENTER_IPC.viewportRefresh);
+    this.scheduleOutputResize();
+  };
 
   private readonly onListenerReady = (event: Electron.IpcMainEvent): void => {
     if (!this.authorized(event)) return;
@@ -174,6 +194,10 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
     const record = input as Record<string, unknown>;
     if (!Number.isSafeInteger(record.sequence)) return;
     if (record.sequence !== this.awaitingPresentedSequence) return;
+    this.presentedFrames += 1;
+    const now = performance.now();
+    this.presentationTimes.push(now);
+    this.presentationTimes = this.presentationTimes.filter((time) => time >= now - 2_000);
     const presentationMode = this.diagnostics?.presentationMode ?? "shared-texture";
     if (presentationMode === "cpu-readback") this.releasePendingCpuFrame(Number(record.sequence));
     this.diagnosticLog?.write("presentation-complete", {
@@ -236,6 +260,7 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
     nativeAddonPath: string,
     expectedClientApiVersion: string,
     private readonly diagnostics?: LibMpvDiagnosticSettings,
+    private readonly rtxVideo?: RtxVideoService,
   ) {
     this.diagnosticLog = diagnostics?.enabled ? new LibMpvDiagnosticLog(diagnostics) : null;
     this.sharedTextureSlots = new SharedTextureSlotLifecycle((event, state) => {
@@ -274,13 +299,17 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
     window.on("restore", () => {
       // Window minimization is separate from renderer layout. Overwriting the
       // last visible viewport here leaves later playback stuck after restore.
-      this.producer?.setSuspended(!this.viewport.visible);
+      if (!this.resizing) this.producer?.setSuspended(!this.viewport.visible);
       this.requestPresenterRecovery("window-restore");
     });
     window.on("maximize", () => this.requestPresenterRecovery("window-maximize"));
     window.on("unmaximize", () => this.requestPresenterRecovery("window-unmaximize"));
     window.on("enter-full-screen", () => this.requestPresenterRecovery("window-enter-full-screen"));
     window.on("leave-full-screen", () => this.requestPresenterRecovery("window-leave-full-screen"));
+    window.on("move", this.onDisplayChanged);
+    screen.on("display-metrics-changed", this.onDisplayChanged);
+    screen.on("display-added", this.onDisplayChanged);
+    screen.on("display-removed", this.onDisplayChanged);
   }
 
   async initialize(sink: LibMpvNativeSink): Promise<void> {
@@ -308,26 +337,45 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
     this.texturePoolStalledAt = null;
     this.texturePoolRecoveries = 0;
     this.presentationsSincePoolRecovery = 0;
+    this.presentedFrames = 0;
+    this.presentationTimes = [];
+    this.resizing = false;
+    this.failedSize = null;
+    this.resolutionFallbackReason = null;
+    this.outputSize = this.desiredOutputSize();
     try {
-      this.producer = new this.addon.LibMpvVideoProducer({
+      const createProducer = (size: VideoOutputSize) => new this.addon.LibMpvVideoProducer({
         libraryPath: this.libraryPath,
         angleDirectory: dirname(process.execPath),
         sourcePath: source.location,
-        width: 1920,
-        height: 1080,
+        width: size.width,
+        height: size.height,
         poolSize: 3,
         loop: false,
         audioEnabled: true,
         hardwareDecodingMode: this.diagnostics?.decoderMode ?? "current",
-        diagnosticLogging: this.diagnostics?.enabled ?? false,
+        diagnosticLogging: Boolean(this.rtxVideo) || (this.diagnostics?.enabled ?? false),
         cpuReadback: this.diagnostics?.presentationMode === "cpu-readback",
         startPositionSeconds: Math.max(0, startPositionTicks / 10_000_000),
         startPaused: source.initialPaused === true,
+        liveTimeshift: source.liveTimeshift === true,
       });
+      try {
+        this.producer = createProducer(this.outputSize);
+      } catch (error) {
+        if (!(error instanceof Error) || !/LIBMPV_ANGLE_(TEXTURE|SHARED_HANDLE|MAKE_CURRENT)/.test(error.message)) throw error;
+        this.failedSize = this.sizeKey(this.outputSize);
+        const fallback = this.desiredOutputSize(true);
+        if (this.sizeKey(fallback) === this.failedSize) throw error;
+        this.outputSize = fallback;
+        this.producer = createProducer(fallback);
+        this.resolutionFallbackReason = "The requested output could not be allocated; using output up to 1080p.";
+      }
     } catch {
       this.stopped = true;
       throw new AppError("LIBMPV_INITIALIZATION_FAILED", "The experimental player could not initialize.", 503);
     }
+    this.rtxVideo?.attach(this.producer);
     this.startDiagnostics();
     const firstFrame = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -371,19 +419,33 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
     if (!/^[a-z0-9-]{1,128}$/.test(property)) return null;
     if (property === "fullscreen") return this.window.isFullScreen();
     if (property === "window-maximized") return this.window.isMaximized();
-    if (property === "seeing-stone-frame-stats") return this.currentProducer(generation).getStats();
+    if (property === "seeing-stone-frame-stats") {
+      const times = this.presentationTimes.filter((time) => time >= performance.now() - 2_000);
+      const presentationFps = times.length > 1 ? (times.length - 1) * 1_000 / Math.max(1, times.at(-1)! - times[0]) : 0;
+      const producer = this.currentProducer(generation);
+      const stats = producer.getStats();
+      const mpvDropped = producer.getProperty("frame-drop-count");
+      return { ...stats, droppedFrames: stats.droppedFrames
+        + (typeof mpvDropped === "number" && Number.isFinite(mpvDropped) ? Math.max(0, mpvDropped) : 0),
+        outputWidth: this.outputSize.width, outputHeight: this.outputSize.height,
+        presentedFrames: this.presentedFrames, presentationFps: Math.round(presentationFps * 100) / 100,
+        resolutionFallbackReason: this.resolutionFallbackReason };
+    }
     return this.currentProducer(generation).getProperty(property);
   }
 
   updateViewport(viewport: LibMpvHostViewport, generation?: LibMpvGeneration): void {
     if (generation && !generationMatches(this.generation, generation)) return;
+    const wasVisible = this.viewport.visible;
     this.viewport = {
       ...viewport,
       width: Math.max(0, viewport.width),
       height: Math.max(0, viewport.height),
       deviceScaleFactor: Math.max(0.5, Math.min(4, viewport.deviceScaleFactor)),
     };
-    this.producer?.setSuspended(!this.viewport.visible || this.window.isMinimized());
+    if (!this.resizing) this.producer?.setSuspended(!this.viewport.visible || this.window.isMinimized());
+    this.scheduleOutputResize();
+    if (!wasVisible && this.viewport.visible) this.requestPresenterRecovery("viewport-visible");
     if (this.viewport.visible) this.schedulePump();
   }
 
@@ -397,6 +459,10 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
   async destroy(): Promise<void> {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.window.removeListener("move", this.onDisplayChanged);
+    screen.removeListener("display-metrics-changed", this.onDisplayChanged);
+    screen.removeListener("display-added", this.onDisplayChanged);
+    screen.removeListener("display-removed", this.onDisplayChanged);
     this.openRevision += 1;
     this.openingGeneration = null;
     await this.stopCurrent();
@@ -455,8 +521,88 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
     return this.producer;
   }
 
+  private sizeKey(size: VideoOutputSize): string { return `${size.width}x${size.height}`; }
+
+  private desiredOutputSize(force1080p = false): VideoOutputSize {
+    const display = screen.getDisplayMatching(this.window.getBounds());
+    return libMpvOutputSize(this.viewport, {
+      width: Math.round(display.bounds.width * display.scaleFactor),
+      height: Math.round(display.bounds.height * display.scaleFactor),
+    }, force1080p || this.diagnostics?.presentationMode === "cpu-readback");
+  }
+
+  private scheduleOutputResize(): void {
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    this.resizeTimer = null;
+    if (!this.producer || this.stopped || this.destroyed || this.resizing || !this.viewport.visible
+      || this.window.isDestroyed() || this.window.isMinimized()) return;
+    const size = this.desiredOutputSize();
+    if (this.sizeKey(size) === this.sizeKey(this.outputSize) || this.sizeKey(size) === this.failedSize) return;
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      void this.resizeOutput();
+    }, PRESENTER_RECOVERY_DEBOUNCE_MS);
+  }
+
+  private async resizeOutput(): Promise<void> {
+    const producer = this.producer;
+    if (!producer || this.stopped || this.destroyed || this.resizing || !this.viewport.visible || this.window.isMinimized()) return;
+    const size = this.desiredOutputSize();
+    if (this.sizeKey(size) === this.sizeKey(this.outputSize) || this.sizeKey(size) === this.failedSize) return;
+    this.resizing = true;
+    this.presenterReady = false;
+    this.surfaceEpoch += 1;
+    this.pumping = null;
+    if (this.pumpTimer) clearTimeout(this.pumpTimer);
+    this.pumpTimer = null;
+    if (this.presentationTimer) clearTimeout(this.presentationTimer);
+    this.presentationTimer = null;
+    this.releasePendingCpuFrame(this.awaitingPresentedSequence ?? -1);
+    this.awaitingPresentedSequence = null;
+    const current = () => this.producer === producer && !this.stopped && !this.destroyed;
+    let releaseTimedOut = false;
+    try {
+      producer.setSuspended(true);
+      this.window.webContents.send(LIBMPV_PRESENTER_IPC.stop);
+      const deadline = Date.now() + TEXTURE_RELEASE_TIMEOUT_MS;
+      while (current() && (producer.getStats().outstandingFrames > 0 || this.sharedTextureSlots.pendingCount > 0)) {
+        if (Date.now() >= deadline) { releaseTimedOut = true; break; }
+        await delay(10);
+      }
+      if (!current()) return;
+      if (releaseTimedOut) {
+        this.fail("LIBMPV_TEXTURE_RELEASE_TIMEOUT");
+        // Stop audio and use the existing conservative native quarantine path.
+        void this.stopCurrent();
+        return;
+      }
+      await producer.resize(size.width, size.height);
+      if (!current()) return;
+      this.outputSize = size;
+      this.failedSize = null;
+      this.resolutionFallbackReason = null;
+      this.diagnosticLog?.write("output-resized", { ...size });
+    } catch {
+      if (!current()) return;
+      this.failedSize = this.sizeKey(size);
+      this.resolutionFallbackReason = "The requested output could not be allocated; keeping the previous output size.";
+      this.diagnosticLog?.write("output-resize-fallback", { requested: size, actual: this.outputSize });
+    } finally {
+      // A cancelled resize must never change its replacement session.
+      if (this.producer === producer) {
+        this.resizing = false;
+        if (current() && !releaseTimedOut) {
+          this.presentationTimes = [];
+          producer.setSuspended(!this.viewport.visible || this.window.isMinimized());
+          this.startPresenter();
+          this.scheduleOutputResize();
+        }
+      }
+    }
+  }
+
   private startPresenter(): void {
-    if (!this.producer || this.stopped || this.window.isDestroyed()) return;
+    if (!this.producer || this.stopped || this.resizing || this.window.isDestroyed()) return;
     this.pumping = null;
     this.presenterReady = false;
     this.awaitingPresentedSequence = null;
@@ -467,6 +613,8 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
       surfaceGeneration: this.surfaceEpoch,
       mechanism: this.diagnostics?.presentationMode === "cpu-readback" ? "cpu-readback-canvas" : "image-bitmap-renderer",
       textureLifecycleLogging: Boolean(this.diagnosticLog),
+      width: this.outputSize.width,
+      height: this.outputSize.height,
     });
   }
 
@@ -481,24 +629,29 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
       this.presenterRecoveryTimer = null;
       if (!this.producer || this.stopped || this.destroyed || this.window.isDestroyed() || !this.listenerReady) return;
       this.diagnosticLog?.write("presenter-recovery", { reason, surfaceGeneration: this.surfaceEpoch });
+      if (this.sizeKey(this.desiredOutputSize()) !== this.sizeKey(this.outputSize)
+        && this.sizeKey(this.desiredOutputSize()) !== this.failedSize) {
+        this.scheduleOutputResize();
+        return;
+      }
       this.releasePendingCpuFrame(this.awaitingPresentedSequence ?? -1);
       this.startPresenter();
       this.window.webContents.invalidate();
     }, PRESENTER_RECOVERY_DEBOUNCE_MS);
   }
 
-  private schedulePump(): void {
+  private schedulePump(retryMilliseconds = 0): void {
     if (this.stopped || this.destroyed || !this.presenterReady || !this.viewport.visible || this.window.isMinimized()
       || this.awaitingPresentedSequence !== null || this.pumpTimer) return;
     this.pumpTimer = setTimeout(() => {
       this.pumpTimer = null;
       void this.pumpOne();
-    }, 16);
+    }, retryMilliseconds);
   }
 
   private async pumpOne(): Promise<void> {
     if (this.pumping || this.stopped || !this.presenterReady || !this.viewport.visible || !this.producer || this.window.isDestroyed() || this.window.isMinimized()) {
-      this.schedulePump();
+      this.schedulePump(4);
       return;
     }
     const producer = this.producer;
@@ -531,7 +684,7 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
           return;
         }
       } else this.texturePoolStalledAt = null;
-      this.schedulePump();
+      this.schedulePump(4);
       return;
     }
     this.texturePoolStalledAt = null;
@@ -710,6 +863,10 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
 
   private startDiagnostics(): void {
     this.stopDiagnostics();
+    if (this.producer && this.rtxVideo) {
+      this.collectDiagnostics();
+      this.diagnosticsTimer = setInterval(() => this.collectDiagnostics(), DIAGNOSTIC_POLL_INTERVAL_MS);
+    }
     if (!this.diagnosticLog || !this.diagnostics || !this.producer) return;
     this.diagnosticPollCount = 0;
     this.lastDiagnosticSignature = "";
@@ -725,8 +882,9 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
       gpuApi: "OpenGL ES 2",
       gpuContext: "ANGLE D3D11",
       frameTransport: this.diagnostics.presentationMode === "cpu-readback"
-        ? "fixed 1920x1080 GL_RGBA/GL_UNSIGNED_BYTE CPU readback over IPC"
-        : "fixed 1920x1080 BGRA shared textures",
+        ? "viewport-sized GL_RGBA/GL_UNSIGNED_BYTE CPU readback over IPC (up to 1080p)"
+        : "viewport-sized BGRA shared textures (up to 3840x2160)",
+      outputSize: this.outputSize,
       texturePoolSize: 3,
       presenter: this.diagnostics.presentationMode === "cpu-readback"
         ? "IPC Uint8Array to ImageData on a 2D canvas"
@@ -741,7 +899,7 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
       nvdec: "not advertised by the controlled mpv/FFmpeg build",
     });
     this.collectDiagnostics();
-    this.diagnosticsTimer = setInterval(() => this.collectDiagnostics(), DIAGNOSTIC_POLL_INTERVAL_MS);
+    this.diagnosticsTimer ??= setInterval(() => this.collectDiagnostics(), DIAGNOSTIC_POLL_INTERVAL_MS);
   }
 
   private stopDiagnostics(): void {
@@ -753,12 +911,14 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
 
   private collectDiagnostics(): void {
     const producer = this.producer;
-    if (!producer || !this.diagnosticLog) return;
+    if (!producer) return;
+    let events: NativeDiagnosticEvent[] = [];
+    try { events = producer.drainDiagnostics(); } catch { /* Collection must not disturb playback. */ }
+    if (!this.stopped && !this.resizing) this.rtxVideo?.update(events, this.outputSize.width, this.outputSize.height);
+    if (!this.diagnosticLog) return;
     const properties = Object.fromEntries(diagnosticProperties.map((name) => {
       try { return [name, producer.getProperty(name)]; } catch { return [name, null]; }
     }));
-    let events: NativeDiagnosticEvent[] = [];
-    try { events = producer.drainDiagnostics(); } catch { /* Diagnostic collection must not disturb playback. */ }
     for (const event of events) this.diagnosticLog.write(event.kind, event);
     let stats: NativeStats | null = null;
     try { stats = producer.getStats(); } catch { /* The next poll will retry. */ }
@@ -851,6 +1011,9 @@ export class ElectronLibMpvBridge implements LibMpvNativeBridge {
 
   private async performStopCurrent(): Promise<void> {
     this.stopped = true;
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    this.resizeTimer = null;
+    this.rtxVideo?.detach();
     this.pumping = null;
     const producer = this.producer;
     if (producer && this.diagnosticLog) {

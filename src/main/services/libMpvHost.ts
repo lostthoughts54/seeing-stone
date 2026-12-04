@@ -62,6 +62,7 @@ export interface LibMpvHostSource {
   httpHeaders?: Readonly<Record<string, string>>;
   startupTimeoutMilliseconds?: number;
   initialPaused?: boolean;
+  liveTimeshift?: boolean;
 }
 
 export interface LibMpvGeneration {

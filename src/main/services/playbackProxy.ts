@@ -8,6 +8,7 @@ import { subtitleBytes } from "./downloadSubtitles";
 import { AppError } from "./errors";
 import type { ExternalSubtitleTrack } from "../../shared/contracts";
 import type { PlaybackSessionService, ResolvedPlaybackSource } from "./playbackSession";
+import type { IptvStream } from "./iptvStream";
 
 export interface PlaybackTargets {
   media: string;
@@ -30,12 +31,15 @@ export class PlaybackProxy {
   private mediaCapabilityPath: string | null = null;
   private readonly subtitleCapabilities = new Map<string, ExternalSubtitleTrack>();
   private source: ResolvedPlaybackSource | null = null;
+  private iptvStream: IptvStream | null = null;
+  private iptvRecording = false;
   private subtitleAbort: AbortController | null = null;
   private subtitleFiles: Promise<{ directory: string; targets: PlaybackTargets["subtitles"] }> | null = null;
 
   constructor(private readonly playback: PlaybackSessionService) {}
 
   async open(source: ResolvedPlaybackSource, options: { materializeSubtitles?: boolean } = {}): Promise<PlaybackTargets> {
+    if (source.iptvStream) return { media: await this.openIptv(source.iptvStream), subtitles: [] };
     await this.close();
     this.source = source;
     const externalSubtitles = source.externalSubtitles ?? [];
@@ -56,15 +60,7 @@ export class PlaybackProxy {
       if (staged) break;
       this.subtitleCapabilities.set(`/${randomUUID()}.${subtitle.format}`, subtitle);
     }
-    this.server = createServer((request, response) => { void this.handle(request, response); });
-    this.server.on("clientError", (_error, socket) => socket.destroy());
-    await new Promise<void>((resolve, reject) => {
-      this.server?.once("error", reject);
-      this.server?.listen(0, "127.0.0.1", () => resolve());
-    });
-    const address = this.server.address();
-    if (!address || typeof address === "string") throw new Error("Playback proxy did not bind to loopback.");
-    const origin = `http://127.0.0.1:${address.port}`;
+    const origin = await this.listen();
     return {
       media: this.mediaCapabilityPath ? `${origin}${this.mediaCapabilityPath}` : source.mediaUrl,
       subtitles: staged ?? [...this.subtitleCapabilities].map(([path, subtitle]) => ({
@@ -77,12 +73,34 @@ export class PlaybackProxy {
     };
   }
 
+  async openIptv(stream: IptvStream, recording = false): Promise<string> {
+    await this.close();
+    this.iptvStream = stream;
+    this.iptvRecording = recording;
+    this.mediaCapabilityPath = `/${randomUUID()}`;
+    return `${await this.listen()}${this.mediaCapabilityPath}`;
+  }
+
+  private async listen(): Promise<string> {
+    this.server = createServer((request, response) => { void this.handle(request, response); });
+    this.server.on("clientError", (_error, socket) => socket.destroy());
+    await new Promise<void>((resolve, reject) => {
+      this.server?.once("error", reject);
+      this.server?.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = this.server.address();
+    if (!address || typeof address === "string") throw new Error("Playback proxy did not bind to loopback.");
+    return `http://127.0.0.1:${address.port}`;
+  }
+
   async close(): Promise<void> {
     const server = this.server;
     this.server = null;
     this.mediaCapabilityPath = null;
     this.subtitleCapabilities.clear();
     this.source = null;
+    this.iptvStream = null;
+    this.iptvRecording = false;
     this.subtitleAbort?.abort(); this.subtitleAbort = null;
     const subtitleFiles = this.subtitleFiles; this.subtitleFiles = null;
     if (server) {
@@ -123,10 +141,11 @@ export class PlaybackProxy {
   private async handle(request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse): Promise<void> {
     const source = this.source;
     const method = request.method;
-    const mediaRequest = Boolean(source && (source.source === "server" || source.progressiveLease) && request.url === this.mediaCapabilityPath);
+    const iptvStream = this.iptvStream;
+    const mediaRequest = this.mediaCapabilityPath !== null && request.url === this.mediaCapabilityPath;
     const subtitle = request.url ? this.subtitleCapabilities.get(request.url) : undefined;
-    const iptvResource = Boolean(source?.iptvStream && request.url && source.iptvStream.has(request.url));
-    if (!source || (method !== "GET" && method !== "HEAD") || (!mediaRequest && !subtitle && !iptvResource)) {
+    const iptvResource = Boolean(iptvStream && request.url && iptvStream.has(request.url));
+    if ((!source && !iptvStream) || (method !== "GET" && method !== "HEAD") || (!mediaRequest && !subtitle && !iptvResource)) {
       response.writeHead(method === "GET" || method === "HEAD" ? 404 : 405, { "Cache-Control": "no-store" });
       response.end();
       return;
@@ -138,13 +157,13 @@ export class PlaybackProxy {
     if (request.headers.range) headers.set("Range", request.headers.range);
     let upstream: Response;
     try {
-      upstream = source.iptvStream && (mediaRequest || iptvResource)
-        ? await source.iptvStream.fetch(mediaRequest ? "root" : request.url!, controller.signal, request.headers.range)
+      upstream = iptvStream
+        ? await iptvStream.fetch(mediaRequest ? "root" : request.url!, controller.signal, request.headers.range, this.iptvRecording, method === "HEAD")
         : mediaRequest
-        ? source.progressiveLease
+        ? source?.progressiveLease
           ? await source.progressiveLease.handle(new Request(source.mediaUrl, { method, headers, signal: controller.signal }))
-          : await this.playback.handle(new Request(source.mediaUrl, { headers, signal: controller.signal }))
-        : await this.playback.fetchExternalSubtitle(source.playbackId, subtitle!, controller.signal);
+          : await this.playback.handle(new Request(source!.mediaUrl, { headers, signal: controller.signal }))
+        : await this.playback.fetchExternalSubtitle(source!.playbackId, subtitle!, controller.signal);
     } catch {
       if (!response.headersSent) response.writeHead(502, { "Cache-Control": "no-store" });
       response.end();

@@ -24,7 +24,7 @@ export class PlaybackMetadataService {
   setPlaybackState(state: PlaybackState): void {
     const playbackId = state.playbackId;
     const itemId = state.itemId;
-    const eligible = Boolean(playbackId && itemId && state.contentKind !== "live-tv");
+    const eligible = Boolean(playbackId && itemId && !state.iptvIdentity && state.contentKind !== "live-tv");
     if (eligible && this.active?.playbackId === playbackId && this.active.itemId === itemId) return;
     this.clear();
     if (eligible && playbackId && itemId) {

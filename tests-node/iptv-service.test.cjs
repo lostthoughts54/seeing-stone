@@ -90,7 +90,59 @@ test("provider section headings are excluded from existing snapshots, counts, gr
   assert.equal(page.nextCursor, null);
   assert.equal((await service.list())[0].counts.live, 1);
   assert.equal((await service.groups(providerId, "live"))[0].count, 1);
-  await assert.rejects(service.resolveLive({ providerId, contentType: "live", itemId: "1" }, new AbortController().signal), { code: "IPTV_CHANNEL_HEADING" });
+  await assert.rejects(service.resolveStream({ providerId, contentType: "live", itemId: "1" }, new AbortController().signal), { code: "IPTV_CHANNEL_HEADING" });
+});
+
+test("opens catalogue movies and episodes through provider-owned ranged streams", async (t) => {
+  const { service, setup } = await fixture(t);
+  const { providerId } = await service.setup(setup);
+  await settle(service, providerId);
+  const signal = new AbortController().signal;
+  const series = await service.series({ providerId, itemId: "1", season: 2 });
+  assert.deepEqual(series.seasons.map(season => season.number), [1, 2]);
+  assert.equal(series.episodes[0].name, "Fixture Return");
+  assert.doesNotMatch(JSON.stringify(series), /fixture-password|127\.0\.0\.1|container_extension/);
+  for (const identity of [{ providerId, contentType: "movie", itemId: "1" }, series.episodes[0].identity]) {
+    const stream = await service.resolveStream(identity, signal);
+    try {
+      const response = await stream.fetch("root", signal, "bytes=4-19");
+      assert.equal(response.status, 206);
+      assert.match(response.headers.get("content-range"), /^bytes 4-19\//);
+      assert.equal((await response.arrayBuffer()).byteLength, 16);
+      const invalidRange = await stream.fetch("root", signal, "bytes=1000000000-");
+      assert.equal(invalidRange.status, 416);
+      await invalidRange.body?.cancel();
+    } finally { stream.close(); }
+  }
+  await assert.rejects(service.resolveStream({ providerId, contentType: "episode", itemId: "1:999" }, signal), { code: "IPTV_NOT_FOUND" });
+  await assert.rejects(service.resolveStream({ providerId: randomUUID(), contentType: "episode", itemId: "1:2" }, signal), { code: "IPTV_NOT_FOUND" });
+});
+
+test("sports catalogue search spans pages and matches separate station terms in the published live snapshot", async (t) => {
+  const { service, setup, persistence } = await fixture(t);
+  const { providerId } = await service.setup(setup);
+  await settle(service, providerId);
+  const snapshotId = randomUUID();
+  const row = (itemId, name, contentType = "live") => ({
+    itemId, name, nameKey: name.toLowerCase(), contentType, groupId: null, groupName: null, channelNumber: null,
+  });
+  const items = Array.from({ length: 220 }, (_, index) => row(String(index + 1), `ABC Affiliate ${index}`));
+  await persistence.iptvCatalogue({ action: "begin", providerId, snapshotId });
+  await persistence.iptvCatalogue({ action: "batch", providerId, snapshotId, items: [
+    ...items, row("230", "WFAA"), row("231", "ABC 13 Houston TX (KTRK)"), row("232", "##### ABC TEXAS #####"), row("233", "ABC Movie", "movie"),
+  ] });
+  await persistence.iptvCatalogue({ action: "publish", providerId, snapshotId, completedAt: Date.now() });
+  const pending = randomUUID();
+  await persistence.iptvCatalogue({ action: "begin", providerId, snapshotId: pending });
+  await persistence.iptvCatalogue({ action: "batch", providerId, snapshotId: pending, items: [row("234", "ABC 24 Austin TX (KVUE)")] });
+  await service.favourite({ providerId, channelId: "230", favourite: true });
+  const result = await service.searchLiveCandidates(providerId, ["abc", "wfaa", "ktrk"]);
+  assert.equal(result.limited, false);
+  assert.equal(result.items.length, 222);
+  assert.equal(result.items[0].name, "WFAA");
+  assert.equal(result.items[0].favourite, true);
+  assert.equal(result.items.filter(item => item.identity.itemId === "231").length, 1);
+  assert.ok(result.items.every(item => Number(item.identity.itemId) < 232));
 });
 
 test("failed refresh retains the published catalogue; successful refresh invalidates old cursors", async (t) => {

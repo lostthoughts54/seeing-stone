@@ -12,7 +12,7 @@
         <aside class="login-rail" aria-label="Seeing Stone">
           <div class="login-rail-brand">
             <img src="./assets/seeing-stone-orb.svg" alt="" />
-            <span><strong>Seeing Stone</strong><small>A Jellyfin client</small></span>
+            <span><strong>Seeing Stone</strong></span>
           </div>
           <div class="login-security-note">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
@@ -73,6 +73,7 @@
             <p id="loginMessage" class="form-message" role="status"></p>
             <p class="login-help">Your credentials are sent only to the server address above.</p>
             <button id="loginIptvButton" class="primary" type="button">Open IPTV · no Jellyfin needed</button>
+            <button id="loginSportsButton" type="button">Open Sports Hub</button>
             <button type="button" data-open-updates>Settings</button>
             <button id="loginCleanMachineDiagnosticsButton" class="login-diagnostics-button" type="button">Run player diagnostics</button>
           </form>
@@ -83,7 +84,7 @@
         <aside class="app-rail" aria-label="Primary navigation">
           <button id="brandHomeButton" class="app-rail-brand" type="button" aria-label="Seeing Stone home">
             <img src="./assets/seeing-stone-orb.svg" alt="" />
-            <span><strong>Seeing Stone</strong><small>A Jellyfin client</small></span>
+            <span><strong>Seeing Stone</strong></span>
           </button>
           <nav class="app-rail-nav">
             <button id="jellyfinSignInButton" class="is-hidden" type="button" title="Connect to Jellyfin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M14 8l4 4-4 4M8 12h10"></path></svg><span>Connect Jellyfin</span></button>
@@ -103,6 +104,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"></rect><path d="m8 2 4 4 4-4"></path></svg><span>Jellyfin TV</span>
             </button>
             <button id="navIptvButton" type="button" title="Direct IPTV"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m10 9 5 3-5 3z"></path></svg><span>IPTV</span></button>
+            <button id="navSportsButton" type="button" title="Sports Hub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM5 12h14"></path><circle cx="12" cy="12" r="3"></circle></svg><span>Sports</span></button>
             <button id="navDownloadsButton" type="button" title="Downloads">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg><span>Downloads</span>
             </button>
@@ -155,6 +157,9 @@
               <small>Built-in playback engine</small>
             </div>
             <p id="profileAdapterStatus" class="player-adapter-status" aria-live="polite">Checking active player engine&hellip;</p>
+            <label class="profile-engine-setting"><span>RTX video upscaling</span><select id="profileRtxVideoSelect" aria-label="RTX video upscaling"><option value="auto">Automatic (NVIDIA RTX)</option><option value="off">Off</option></select></label>
+            <p id="profileRtxVideoStatus" class="player-adapter-status" aria-live="polite"></p>
+            <small>Enable Video Super Resolution in the NVIDIA app. Applies to supported videos when enlarged.</small>
             <button type="button" data-open-updates>Settings</button>
             <button id="downloadsButton" type="button">Downloads</button>
             <button id="cleanMachineDiagnosticsButton" type="button">Clean-machine diagnostics</button>
@@ -273,6 +278,52 @@
               <h1 id="searchTitle">Search</h1>
             </header>
             <div id="searchRows" class="home-rows" aria-live="polite"></div>
+          </section>
+
+          <section id="sportsView" class="view sports-view is-hidden" aria-labelledby="sportsTitle">
+            <header class="sports-toolbar">
+              <h1 id="sportsTitle">Sports Hub</h1>
+              <button id="sportsRefresh" type="button" hidden>Refresh schedule</button>
+            </header>
+            <details id="sportsFeedSettings" class="sports-format">
+              <summary>Schedule feed settings</summary>
+              <p>For free access without an account, copy the compressed Sports guide URL from EPGTalk and paste it here.</p>
+              <form id="sportsGuideForm">
+                <label>EPGTalk Sports guide URL <input id="sportsGuideUrl" type="url" autocomplete="off" spellcheck="false" required></label>
+                <button id="sportsConnectGuide" type="submit">Connect free guide</button>
+                <button id="sportsGuideWebsite" type="button">Open EPGTalk</button>
+              </form>
+              <p>Alternatively, connect a Big Balls Sports Data API key with American Football enabled.</p>
+              <form id="sportsFeedForm">
+                <label>API key <input id="sportsFeedKey" type="password" maxlength="209" autocomplete="off" spellcheck="false" required></label>
+                <button id="sportsConnectFeed" type="submit">Connect schedule feed</button>
+                <button id="sportsFeedWebsite" type="button">Get a free API key</button>
+              </form>
+              <div id="sportsFeedConnected" class="sports-feed-actions" hidden>
+                <label id="sportsRefreshIntervalLabel">Refresh every <select id="sportsRefreshInterval"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
+                <button id="sportsDisconnectFeed" type="button">Disconnect feed</button>
+              </div>
+            </details>
+            <details class="sports-format">
+              <summary>Import a schedule</summary>
+              <p>Import a JSON file for this session. Use each game's kickoff time with its UTC offset and list its TV networks.</p>
+              <label>Schedule file <input id="sportsScheduleInput" type="file" accept=".json,application/json"></label>
+              <details><summary>JSON format example</summary><pre id="sportsScheduleExample"></pre></details>
+            </details>
+            <p id="sportsFeedStatus" class="sports-status" role="status"></p>
+            <p id="sportsStatus" class="sports-status" role="status"></p>
+            <div id="sportsBrowse" class="sports-browse" hidden>
+              <label id="sportsScheduleSourceLabel" hidden>Schedule <select id="sportsScheduleSource"><option value="automatic">Upcoming games</option><option value="import">Imported games</option></select></label>
+              <label id="sportsGameDayLabel">Game day <select id="sportsGameDayFilter"></select></label>
+              <label>Find a team <input id="sportsTeamFilter" type="search" autocomplete="off"></label>
+              <label>League <select id="sportsLeagueFilter"><option value="">All leagues</option><option value="ncaaf">College football</option><option value="nfl">NFL</option></select></label>
+              <ul id="sportsEvents" class="sports-list" aria-label="Games"></ul>
+            </div>
+            <section id="sportsMatches" class="sports-matches" aria-label="Matching channels" hidden>
+              <h2 id="sportsMatchHeading"></h2>
+              <label id="sportsChannelFilterLabel" hidden>Filter channels <input id="sportsChannelFilter" type="search" placeholder="City, state, or channel"></label>
+              <div id="sportsMatchResults"></div>
+            </section>
           </section>
 
           <section id="liveTvView" class="view live-tv-view is-hidden">
@@ -478,6 +529,7 @@
             Parties
           </button>
           <button id="mobileIptvButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m10 9 5 3-5 3z"></path></svg>IPTV</button>
+          <button id="mobileSportsButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM5 12h14"></path><circle cx="12" cy="12" r="3"></circle></svg>Sports</button>
         </nav>
         </div>
       </section>
@@ -486,7 +538,7 @@
         <aside class="player-rail" aria-label="Player navigation">
           <div class="player-rail-brand" aria-label="Seeing Stone">
             <img src="./assets/seeing-stone-orb.svg" alt="" />
-            <span><strong>Seeing Stone</strong><small>A Jellyfin client</small></span>
+            <span><strong>Seeing Stone</strong></span>
           </div>
           <nav class="player-rail-nav">
             <button class="is-active" type="button" aria-current="page" data-player-route="now-playing" title="Now Playing">
@@ -505,6 +557,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"></rect><path d="m8 2 4 4 4-4"></path></svg><span>Jellyfin TV</span>
             </button>
             <button type="button" data-player-route="iptv" title="IPTV"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m10 9 5 3-5 3z"></path></svg><span>IPTV</span></button>
+            <button type="button" data-player-route="sports" title="Sports Hub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM5 12h14"></path><circle cx="12" cy="12" r="3"></circle></svg><span>Sports</span></button>
             <button type="button" data-player-route="downloads" title="Downloads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M5 20h14"></path></svg><span>Downloads</span></button>
             <span class="player-rail-divider"></span>
             <span id="playerLibraryNavigation" class="library-nav-items"></span>
@@ -584,6 +637,9 @@
                 <div id="playerLiveControls" class="player-live-controls is-hidden">
                   <button id="playerPreviousChannelButton" type="button" title="Previous channel">Previous channel</button>
                   <button id="playerGoLiveButton" class="primary" type="button">Go Live</button>
+                  <button id="playerRecordLiveButton" class="is-hidden" type="button">
+                    <span class="player-record-dot" aria-hidden="true"></span><span id="playerRecordLiveLabel">Record</span>
+                  </button>
                   <button id="playerMiniGuideButton" type="button" aria-expanded="false">Mini guide</button>
                   <button id="playerNextChannelButton" type="button" title="Next channel">Next channel</button>
                   <button id="playerLastChannelButton" type="button" disabled title="Watch another channel to enable Last channel">Last channel</button>
@@ -653,6 +709,9 @@
                     <div id="playerAdapterFixed" class="player-engine-fixed"><span>Player engine</span><strong>Libmpv</strong><small>Built-in playback engine</small></div>
                   </div>
                   <p id="playerAdapterStatus" class="player-adapter-status" aria-live="polite">Checking active player engine&hellip;</p>
+                  <label class="player-engine-setting"><span>RTX video upscaling</span><select id="playerRtxVideoSelect" aria-label="RTX video upscaling"><option value="auto">Automatic (NVIDIA RTX)</option><option value="off">Off</option></select></label>
+                  <p id="playerRtxVideoStatus" class="player-adapter-status" aria-live="polite"></p>
+                  <small>Enable Video Super Resolution in the NVIDIA app. Applies to supported videos when enlarged.</small>
                   <button type="button" data-open-updates>About / Updates</button>
                   <button id="playerSettingsDiagnosticsButton" class="player-settings-diagnostics" type="button">Open playback diagnostics</button>
                 </div>

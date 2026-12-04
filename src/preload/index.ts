@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, sharedTexture, type SharedTextureImported } from "electron";
 import { featureIpc, type FeatureInput, type FeatureState } from "../shared/playerFeatures";
-import { IPTV_IPC, type IptvAccountBridge } from "../shared/iptv";
+import { IPTV_IPC, IPTV_RECORDING_CHANGED, type IptvAccountBridge, type IptvRecordingUpdate } from "../shared/iptv";
+import { SPORTS_IPC, type SportsBridge } from "../shared/sports";
 import {
   IPC,
   type ArtworkInput,
@@ -27,6 +28,7 @@ import {
   type LibrarySummary,
   type LiveTvCancelScheduleInput,
   type LiveTvCreateRecordingInput,
+  type LiveTvCurrentRecording,
   type LiveTvDeleteRecordingInput,
   type LiveTvGuide,
   type LiveTvGuideInput,
@@ -62,6 +64,7 @@ import {
   type TrickplayManifest,
   type TrickplaySpriteInput,
   type PlaybackAdapterPreference,
+  type RtxVideoPreference,
   type PlaybackAdapterPreferenceInput,
   type RpcResult,
   type SafeSession,
@@ -162,6 +165,7 @@ const bridge: JellyfinBridge = {
     getTimers: () => invoke<LiveTvTimer[]>(IPC.liveTvGetTimers),
     getSeriesTimers: () => invoke<LiveTvSeriesTimer[]>(IPC.liveTvGetSeriesTimers),
     createRecording: (input: LiveTvCreateRecordingInput) => invoke<void>(IPC.liveTvCreateRecording, input),
+    recordCurrent: (input: PlaybackIdInput) => invoke<LiveTvCurrentRecording>(IPC.liveTvRecordCurrent, input),
     updateSchedule: (input: LiveTvUpdateScheduleInput) => invoke<void>(IPC.liveTvUpdateSchedule, input),
     cancelSchedule: (input: LiveTvCancelScheduleInput) => invoke<void>(IPC.liveTvCancelSchedule, input),
     deleteRecording: (input: LiveTvDeleteRecordingInput) => invoke<void>(IPC.liveTvDeleteRecording, input),
@@ -231,6 +235,8 @@ const bridge: JellyfinBridge = {
     getState: () => invoke<PlaybackState>(IPC.playbackGetState),
     setViewport: (input: PlaybackViewportInput) => invoke<{ embedded: boolean }>(IPC.playbackSetViewport, input),
     getAdapterPreference: () => invoke<PlaybackAdapterPreference>(IPC.playbackGetAdapterPreference),
+    getRtxVideoPreference: () => invoke<RtxVideoPreference>(IPC.playbackGetRtxVideoPreference),
+    setRtxVideoPreference: (input: { mode: RtxVideoPreference["mode"] }) => invoke<RtxVideoPreference>(IPC.playbackSetRtxVideoPreference, input),
     setAdapterPreference: (input: PlaybackAdapterPreferenceInput) => invoke<PlaybackAdapterPreference>(IPC.playbackSetAdapterPreference, input),
     subscribe: (listener: (state: PlaybackState) => void) => {
       const receive = (_event: Electron.IpcRendererEvent, state: PlaybackState) => listener(state);
@@ -325,12 +331,31 @@ Object.freeze(bridge);
 
 contextBridge.exposeInMainWorld("jellyfin", bridge);
 const iptvBridge: IptvAccountBridge = {
+  series: (input) => invoke(IPTV_IPC.series, input),
   play: (input) => invoke(IPTV_IPC.play, input), schedule: (input) => invoke(IPTV_IPC.schedule, input), poster: (input) => invoke(IPTV_IPC.poster, input), favourite: (input) => invoke(IPTV_IPC.favourite, input),
   setup: (input) => invoke(IPTV_IPC.setup, input), list: () => invoke(IPTV_IPC.list),
   remove: (input) => invoke(IPTV_IPC.remove, input), refresh: (input) => invoke(IPTV_IPC.refresh, input),
   catalogue: (input) => invoke(IPTV_IPC.catalogue, input), groups: (input) => invoke(IPTV_IPC.groups, input),
+  startRecording: (input) => invoke(IPTV_IPC.startRecording, input),
+  stopRecording: () => invoke(IPTV_IPC.stopRecording),
+  onRecordingChanged: (listener) => {
+    const receive = (_event: unknown, update: IptvRecordingUpdate) => listener(update);
+    ipcRenderer.on(IPTV_RECORDING_CHANGED, receive);
+    return () => ipcRenderer.removeListener(IPTV_RECORDING_CHANGED, receive);
+  },
 };
 contextBridge.exposeInMainWorld("iptv", iptvBridge);
+
+const sportsBridge: SportsBridge = {
+  importSchedule: (input) => invoke(SPORTS_IPC.importSchedule, input),
+  getSchedule: (input) => invoke(SPORTS_IPC.schedule, input),
+  updateSettings: (input) => invoke(SPORTS_IPC.settings, input),
+  openFeedWebsite: (input) => invoke(SPORTS_IPC.openFeedWebsite, input),
+  find: (input) => invoke(SPORTS_IPC.find, input),
+  verify: (input) => invoke(SPORTS_IPC.verify, input),
+  tune: (input) => invoke(SPORTS_IPC.tune, input),
+};
+contextBridge.exposeInMainWorld("sports", Object.freeze(sportsBridge));
 
 // Private libmpv presentation transport. Nothing from this receiver is exposed
 // through contextBridge: native handles, frames, paths, and source details stay
@@ -345,6 +370,7 @@ const libmpvPresenterIpc = Object.freeze({
   recover: "seeing-stone:libmpv-presenter-recover",
   textureLifecycle: "seeing-stone:libmpv-presenter-texture-lifecycle",
   error: "seeing-stone:libmpv-presenter-error",
+  viewportRefresh: "seeing-stone:libmpv-viewport-refresh",
 });
 
 let libmpvSurfaceGeneration = 0;
@@ -497,10 +523,11 @@ async function startLibMpvPresenter(input: unknown): Promise<void> {
   const back = mechanism === "cpu-readback-canvas" ? null : createSurface("libmpvVideoSurfaceBack", 0);
   const cpu = mechanism === "cpu-readback-canvas" ? createCpuSurface() : null;
   const resize = (): void => {
-    const bounds = viewport.getBoundingClientRect();
-    const scale = Math.max(0.5, Math.min(4, window.devicePixelRatio || 1));
-    const width = Math.max(1, Math.round(bounds.width * scale));
-    const height = Math.max(1, Math.round(bounds.height * scale));
+    // Main owns the physical output size. CSS stretches the previous frame
+    // during a drag; only a committed native resize changes backing storage.
+    const record = input as Record<string, unknown>;
+    const width = Math.max(16, Math.min(3840, Number(record.width) || 1920));
+    const height = Math.max(16, Math.min(2160, Number(record.height) || 1080));
     // Assigning either canvas dimension clears the bitmap. ResizeObserver can
     // report an unchanged box after insertion, so only resize when necessary.
     for (const surface of [front?.surface, back?.surface, cpu?.surface]) {
@@ -660,6 +687,7 @@ ipcRenderer.on(libmpvPresenterIpc.start, (_event, input) => {
   });
 });
 ipcRenderer.on(libmpvPresenterIpc.stop, () => stopLibMpvPresenter());
+ipcRenderer.on(libmpvPresenterIpc.viewportRefresh, () => window.dispatchEvent(new Event("resize")));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && !libmpvStopped) requestLibMpvPresenterRecovery("document-visible");
 });

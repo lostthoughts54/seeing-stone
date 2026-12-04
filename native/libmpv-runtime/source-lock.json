@@ -64,10 +64,11 @@
     "scripts/check-libmpv-runtime-toolchain.ps1",
     "scripts/setup-libmpv-sources.ps1",
     "scripts/build-libmpv-runtime.ps1",
-    "scripts/build-libmpv-runtime.sh"
+    "scripts/build-libmpv-runtime.sh",
+    "scripts/patch-libmpv-runtime.mjs"
   ],
   "buildPathPolicy": "A temporary S: subst mapping removes workspace whitespace from native build paths and is deleted on exit.",
-  "buildConfigurationId": "seeing-stone-libmpv-0.41.0-ffmpeg-8.1.2-v2",
+  "buildConfigurationId": "seeing-stone-libmpv-0.41.0-ffmpeg-8.1.2-v3-rtx",
   "buildConfiguration": {
     "ffmpeg": [
       "--arch=x86_64",
@@ -113,7 +114,9 @@
       "-Dc_args=-O2"
     ]
   },
-  "patches": [],
-  "correspondingSource": "Seeing-Stone-0.7.1-corresponding-source.zip",
-  "applicationRelease": "0.7.1"
+  "patches": [
+    "native/libmpv-runtime/patches/angle-device-query.json"
+  ],
+  "correspondingSource": "Seeing-Stone-0.7.6-corresponding-source.zip",
+  "applicationRelease": "0.7.6"
 }

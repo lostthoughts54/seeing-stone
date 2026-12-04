@@ -230,6 +230,24 @@ describe("MpvPlayerService natural completion", () => {
     receive({ event: "property-change", name: "seeking", data: false });
     expect(h.player.getState().seeking).toBe(false);
   });
+
+  it("limits live seeks to the current contiguous buffer and keeps that tune paused", async () => {
+    const h = harness();
+    h.current.contentKind = "live-tv";
+    const receive = (h.internals as any).handleMessage.bind(h.player);
+    await expect(h.player.seek(h.current.playbackId, 20 * ticks)).rejects.toMatchObject({ code: "LIVE_TV_SEEK_UNAVAILABLE" });
+    receive({ event: "property-change", name: "demuxer-cache-state", data: {
+      "seekable-ranges": [{ start: 7, end: 10 }, { start: 55, end: 65 }, { start: 52, end: 57 }],
+    } });
+    expect(h.player.getState()).toMatchObject({ seekable: true, liveSeekRange: { startTicks: 52 * ticks, endTicks: 65 * ticks } });
+    await h.player.setPaused(h.current.playbackId, true);
+    expect(await h.player.seek(h.current.playbackId, 20 * ticks)).toMatchObject({ paused: true, positionTicks: 52 * ticks });
+    expect(h.commands).toContainEqual(["seek", 52, "absolute+exact"]);
+    expect(h.playback.start).not.toHaveBeenCalled();
+    receive({ event: "property-change", name: "demuxer-cache-state", data: null });
+    expect(h.player.getState().seekable).toBe(false);
+    expect(h.player.getState().liveSeekRange).toBeUndefined();
+  });
   it("uses kiosk fullscreen for Companion playback and restores the Windows window on exit", async () => {
     const h = harness({ embedded: true });
     await h.player.setFullscreen(h.current.playbackId, true, { origin: "companion" });
@@ -786,6 +804,22 @@ describe("MpvPlayerService natural completion", () => {
       receive({ event: "property-change", name: "estimated-vf-fps", data });
       expect(h.player.getState().diagnostics).toMatchObject({ sourceFps: 29.97, estimatedFps: null });
     }
+  });
+
+  it("keeps source resolution separate from validated output and presented FPS", () => {
+    const h = harness();
+    const receive = (h.player as never as { handleMessage(message: unknown): void }).handleMessage.bind(h.player);
+    (h.internals.state as Record<string, unknown>).diagnostics = { resolution: "3840×2160" };
+    receive({ event: "property-change", name: "seeing-stone-frame-stats", data: {
+      outputWidth: 2560, outputHeight: 1440, presentationFps: 59.94999, droppedFrames: 0,
+      resolutionFallbackReason: null,
+    } });
+    expect(h.player.getState().diagnostics).toMatchObject({ resolution: "3840×2160", outputWidth: 2560,
+      outputHeight: 1440, presentationFps: 59.95, resolutionFallbackReason: null });
+    receive({ event: "property-change", name: "seeing-stone-frame-stats", data: {
+      outputWidth: 9000, outputHeight: -1, presentationFps: Infinity,
+    } });
+    expect(h.player.getState().diagnostics).toMatchObject({ outputWidth: null, outputHeight: null, presentationFps: null });
   });
 
   it("reports a forced playback-engine exit as a system error, never completion", async () => {

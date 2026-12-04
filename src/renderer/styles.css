@@ -313,8 +313,7 @@ p {
 }
 
 .login-rail-brand span,
-.login-rail-brand strong,
-.login-rail-brand small {
+.login-rail-brand strong {
   display: block;
 }
 
@@ -325,12 +324,6 @@ p {
   font-weight: 600;
   letter-spacing: 0.025em;
   white-space: nowrap;
-}
-
-.login-rail-brand small {
-  color: #aaa5b4;
-  font-size: 0.78rem;
-  margin-top: 5px;
 }
 
 .login-security-note {
@@ -734,8 +727,7 @@ select option {
 }
 
 .app-rail-brand span,
-.app-rail-brand strong,
-.app-rail-brand small {
+.app-rail-brand strong {
   display: block;
   min-width: 0;
 }
@@ -746,13 +738,6 @@ select option {
   font-size: 1.03rem;
   font-weight: 600;
   letter-spacing: 0.05em;
-  white-space: nowrap;
-}
-
-.app-rail-brand small {
-  color: var(--soft);
-  font-size: 0.68rem;
-  margin-top: 2px;
   white-space: nowrap;
 }
 
@@ -2497,8 +2482,7 @@ button.danger:hover:not(:disabled) {
 }
 
 .player-rail-brand span,
-.player-rail-brand strong,
-.player-rail-brand small {
+.player-rail-brand strong {
   display: block;
   min-width: 0;
 }
@@ -2509,13 +2493,6 @@ button.danger:hover:not(:disabled) {
   font-size: 1.03rem;
   font-weight: 600;
   letter-spacing: 0.05em;
-  white-space: nowrap;
-}
-
-.player-rail-brand small {
-  color: var(--soft);
-  font-size: 0.68rem;
-  margin-top: 2px;
   white-space: nowrap;
 }
 
@@ -4117,7 +4094,8 @@ button.danger:hover:not(:disabled) {
     background: rgba(15, 15, 17, 0.98);
     border-top: 1px solid var(--line);
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     z-index: 25;
   }
 
@@ -4130,7 +4108,7 @@ button.danger:hover:not(:disabled) {
     font-size: 0.76rem;
     gap: 2px;
     min-height: 66px;
-    padding: 5px 8px;
+    padding: 5px 2px;
   }
 
   .mobile-nav svg {
@@ -4923,6 +4901,21 @@ button.danger:hover:not(:disabled) {
   justify-content: center;
   gap: .45rem;
   margin-bottom: .65rem;
+}
+
+#playerRecordLiveButton .player-record-dot {
+  display: inline-block;
+  width: .55em;
+  height: .55em;
+  margin-inline-end: .42em;
+  border-radius: 50%;
+  background: #ff7789;
+  vertical-align: .08em;
+}
+
+#playerRecordLiveButton[data-recording="true"]:disabled {
+  color: #ff99a6;
+  opacity: 1;
 }
 
 .player-mini-guide {

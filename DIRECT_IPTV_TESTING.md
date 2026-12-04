@@ -1,6 +1,6 @@
 # Direct IPTV live playback and guide preview
 
-This build supports Xtream account setup, catalogue browsing, live channel playback through the existing player, and provider-supplied channel schedules without a Jellyfin login or Docker. M3U support remains catalogue-only in this slice.
+This build supports Xtream account setup, live channels, movies, TV episodes, and provider-supplied channel schedules without a Jellyfin login or Docker. M3U playlists provide a live catalogue.
 
 ## Start and connect
 
@@ -11,6 +11,13 @@ This build supports Xtream account setup, catalogue browsing, live channel playb
 5. Browse **Live TV**, **Movies**, and **Series**; try a category and a search. **Items per page** offers 50, 100, 150 or 200 entries.
 6. Click a live channel or **Watch live** to open the shared player. **Go Live** restarts at the live edge; previous/next channel moves within the current catalogue page. Closing the player returns to IPTV.
 7. Select **Programme guide** for a three-hour timeline. **Earlier**, **Now**, and **Later** move through provider coverage. Click a programme for its description and **Watch live**. All times are local; future programmes do not provide replay or scheduled playback.
+8. For on-demand video, choose **Movies** and select **Play** on a poster, or choose **Series**, open **Episodes**, and select a season and episode. The shared player can pause and seek when the stream supports it. Closing it returns to the same catalogue or episode list.
+
+While watching a live channel, pause or drag the rewind slider to move through
+the buffered portion. **Record** saves one local MKV to the folder you choose,
+starting in Windows Videos. The viewer and recorder share the provider stream,
+so pause, rewind and **Go Live** work while recording. Choose **Stop recording**
+to finish the file before tuning to a different IPTV channel.
 
 Use the provider selector to switch accounts and **Manage providers** to add,
 refresh or remove one. Switching to another page retains IPTV's selected provider,
@@ -34,7 +41,7 @@ During live playback, media information shows FPS. The information panel labels 
 
 Use the star beside a live channel (in the list or guide) to add or remove a favourite. **★ Favourites** filters the current search/category to saved favourites; click it again to show all matching channels. Favourites are local, provider-specific, and survive catalogue refreshes and app restarts. They do not change Jellyfin favourites.
 
-Movies and Series use a responsive poster grid. Visible cards fetch artwork from the provider's item details on demand, so existing saved catalogues do not need a refresh. Missing or failed artwork retains a title-initial placeholder. Main-process fetching keeps provider image addresses private; only bounded JPEG/PNG/WebP data reaches the renderer, with a bounded in-memory cache. This adds artwork browsing; VOD and episode playback remain a later phase.
+Movies and Series use a responsive poster grid. Visible cards fetch artwork from the provider's item details on demand, so existing saved catalogues do not need a refresh. Missing or failed artwork retains a title-initial placeholder. Main-process fetching keeps provider image addresses private; only bounded JPEG/PNG/WebP data reaches the renderer, with a bounded in-memory cache. Season lists and episode playback also use the saved Xtream account. Each play starts at the beginning.
 
 **Programme guide** uses the shared content area, with the main navigation and catalogue tabs still available. Provider management stays collapsed until **Manage providers** is selected. **Back to channels** restores the channel list. **Find categories** narrows the category dropdown by word prefix (for example, `US` excludes `RUS`); choose a matching category to filter channels. Clearing the search restores the full category list. Programme details float over the guide without reducing the timeline height.
 
@@ -48,7 +55,7 @@ The FOX Dallas account check reached H.264 playback with an audio track and capt
 - Restarting the preview restores the saved provider and catalogue.
 - If a test fails, report the visible status message and which step failed. Keep passwords and credential-bearing URLs in the local setup form.
 
-Visible guide rows use Xtream channel schedules with a bounded five-minute cache until a full XMLTV search index is loaded; mapped rows then use that index. Missing schedules never prevent playback. Persistent guide generations, hidden channels, scheduled refresh, VOD/episode playback and local progress remain later phases. Movies and Series are still catalogue-only.
+Visible guide rows use Xtream channel schedules with a bounded five-minute cache until a full XMLTV search index is loaded; mapped rows then use that index. Missing schedules never prevent playback. Persistent guide generations, hidden channels, scheduled refresh and local playback progress remain later phases.
 
 ## Developer validation
 

@@ -1,16 +1,20 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { sharedTexture, type BrowserWindow, type IpcMain } from "electron";
+import { screen, sharedTexture, type BrowserWindow, type IpcMain } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ElectronLibMpvBridge, LIBMPV_PRESENTER_IPC } from "../src/main/services/libMpvElectronBridge";
 
-vi.mock("electron", () => ({ BrowserWindow: class {}, sharedTexture: {} }));
+vi.mock("electron", () => ({ BrowserWindow: class {}, sharedTexture: {},
+  screen: Object.assign(new EventEmitter(), { getDisplayMatching: vi.fn(() => ({ bounds: { width: 3840, height: 2160 }, scaleFactor: 1 })) }) }));
 vi.mock("../src/main/services/logger", () => ({ logger: { warn: vi.fn() } }));
 
 const nativePath = resolve("tests/fixtures/libmpvNativePresenter.cjs");
-const native = createRequire(import.meta.url)(nativePath) as { instances: Array<{
-  options: { sourcePath: string };
+const native = createRequire(import.meta.url)(nativePath) as { constructionErrors: string[]; instances: Array<{
+  options: { sourcePath: string; width: number; height: number };
+  resizeCalls: Array<{ width: number; height: number }>;
+  resizeError: string | null;
+  resize(width: number, height: number): Promise<void>;
   suspensions: boolean[];
   outstandingFrames: number;
   destroyCalls: number;
@@ -22,11 +26,16 @@ const bridges: ElectronLibMpvBridge[] = [];
 async function fixture(presentationMode: "shared-texture" | "cpu-readback" = "cpu-readback") {
   let minimized = false;
   let autoPresent = true;
+  let autoRelease = true;
+  const releaseCallbacks: Array<() => void> = [];
   const ipc = new EventEmitter();
   const contents = Object.assign(new EventEmitter(), { mainFrame: {}, invalidate: vi.fn(), send: vi.fn() });
   const event = { sender: contents, senderFrame: contents.mainFrame };
-  sharedTexture.importSharedTexture = vi.fn(() => ({
-    textureId: "fixture-texture", release: vi.fn(),
+  sharedTexture.importSharedTexture = vi.fn((options) => ({
+    textureId: "fixture-texture", release: vi.fn(() => {
+      if (autoRelease) options.allReferencesReleased?.();
+      else releaseCallbacks.push(() => options.allReferencesReleased?.());
+    }),
   } as unknown as ReturnType<typeof sharedTexture.importSharedTexture>));
   sharedTexture.sendSharedTexture = vi.fn(async (_options, input: unknown) => {
     if (autoPresent) ipc.emit(LIBMPV_PRESENTER_IPC.presented, event, input);
@@ -41,6 +50,7 @@ async function fixture(presentationMode: "shared-texture" | "cpu-readback" = "cp
     isMinimized: () => minimized,
     isFullScreen: () => false,
     isMaximized: () => false,
+    getBounds: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
   });
   const bridge = new ElectronLibMpvBridge(window as unknown as BrowserWindow, ipc as unknown as IpcMain, "fixture.dll", nativePath, "2.3", {
     enabled: false, decoderMode: "current", requestedDecoderMode: "current", hwdec: "auto-safe",
@@ -54,13 +64,19 @@ async function fixture(presentationMode: "shared-texture" | "cpu-readback" = "cp
     bridge,
     contents,
     sink,
+    ipc, event, window,
     minimize: () => { minimized = true; window.emit("minimize"); },
     restore: () => { minimized = false; window.emit("restore"); },
     setAutoPresent: (value: boolean) => { autoPresent = value; },
+    setAutoRelease: (value: boolean) => { autoRelease = value; },
+    releaseTextures: () => releaseCallbacks.splice(0).forEach((release) => release()),
   };
 }
 
-beforeEach(() => { vi.useFakeTimers(); native.instances.length = 0; });
+beforeEach(() => {
+  vi.useFakeTimers(); native.instances.length = 0; native.constructionErrors.length = 0;
+  vi.mocked(screen.getDisplayMatching).mockReturnValue({ bounds: { width: 3840, height: 2160 }, scaleFactor: 1 } as Electron.Display);
+});
 afterEach(async () => {
   for (const producer of native.instances) producer.outstandingFrames = 0;
   for (const bridge of bridges.splice(0)) await bridge.destroy();
@@ -68,6 +84,137 @@ afterEach(async () => {
 });
 
 describe("Electron libmpv viewport readiness and lifecycle", () => {
+  it("uses physical viewport pixels and caps shared-texture output to the monitor", async () => {
+    const h = await fixture("shared-texture");
+    vi.mocked(screen.getDisplayMatching).mockReturnValue({ bounds: { width: 1707, height: 960 }, scaleFactor: 1.5 } as Electron.Display);
+    h.bridge.updateViewport({ ...visibleViewport, width: 2560, height: 1440, deviceScaleFactor: 1.5 });
+    const opening = h.bridge.open({ location: "4k-channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    expect(native.instances[0].options).toMatchObject({ width: 2560, height: 1440 });
+    expect(await h.bridge.query("seeing-stone-frame-stats", generation(1))).toMatchObject({ outputWidth: 2560, outputHeight: 1440 });
+  });
+
+  it("debounces resizing, keeps the producer and pause state, and rejects stale acknowledgements", async () => {
+    const h = await fixture("shared-texture");
+    h.bridge.updateViewport(visibleViewport);
+    const opening = h.bridge.open({ location: "channel", initialPaused: true }, 123_000_000, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    const oldSurface = h.contents.send.mock.calls.find(([channel]) => channel === LIBMPV_PRESENTER_IPC.start)![1];
+    h.bridge.updateViewport({ ...visibleViewport, width: 1920, height: 1080, revision: 2 });
+    await vi.advanceTimersByTimeAsync(100);
+    h.bridge.updateViewport({ ...visibleViewport, width: 3840, height: 2160, revision: 3 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(native.instances[0].resizeCalls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(native.instances).toHaveLength(1);
+    expect(native.instances[0].resizeCalls).toEqual([{ width: 3840, height: 2160 }]);
+    expect(native.instances[0].options).toMatchObject({ startPaused: true, startPositionSeconds: 12.3 });
+    expect(native.instances[0].destroyCalls).toBe(0);
+    const stats = await h.bridge.query("seeing-stone-frame-stats", generation(1));
+    h.ipc.emit(LIBMPV_PRESENTER_IPC.presented, h.event, { ...oldSurface, sequence: 1 });
+    expect(await h.bridge.query("seeing-stone-frame-stats", generation(1))).toMatchObject({
+      presentedFrames: (stats as { presentedFrames: number }).presentedFrames, outputWidth: 3840, outputHeight: 2160,
+    });
+  });
+
+  it("waits for Electron GPU release before replacing a texture pool", async () => {
+    const h = await fixture("shared-texture"); h.setAutoRelease(false);
+    h.bridge.updateViewport(visibleViewport);
+    const opening = h.bridge.open({ location: "channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    h.bridge.updateViewport({ ...visibleViewport, width: 2560, height: 1440, revision: 2 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(native.instances[0].resizeCalls).toHaveLength(0);
+    expect(native.instances[0].suspensions.at(-1)).toBe(true);
+    h.releaseTextures();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(native.instances[0].resizeCalls).toEqual([{ width: 2560, height: 1440 }]);
+  });
+
+  it("retains the working size on allocation failure without retrying each viewport report", async () => {
+    const h = await fixture("shared-texture");
+    h.bridge.updateViewport(visibleViewport);
+    const opening = h.bridge.open({ location: "channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    native.instances[0].resizeError = "LIBMPV_ANGLE_TEXTURE_CREATE_FAILED";
+    h.bridge.updateViewport({ ...visibleViewport, width: 3840, height: 2160, revision: 2 });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await h.bridge.query("seeing-stone-frame-stats", generation(1))).toMatchObject({ outputWidth: 1280, outputHeight: 720,
+      resolutionFallbackReason: expect.stringContaining("previous output size") });
+    h.bridge.updateViewport({ ...visibleViewport, width: 3840, height: 2160, revision: 3 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(native.instances[0].resizeCalls).toHaveLength(1);
+  });
+
+  it("retries initial texture allocation once at 1080p", async () => {
+    const h = await fixture("shared-texture");
+    native.constructionErrors.push("LIBMPV_ANGLE_TEXTURE_CREATE_FAILED");
+    h.bridge.updateViewport({ ...visibleViewport, width: 3840, height: 2160 });
+    const opening = h.bridge.open({ location: "channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    expect(native.instances[0].options).toMatchObject({ width: 1920, height: 1080 });
+    expect(await h.bridge.query("seeing-stone-frame-stats", generation(1))).toMatchObject({
+      resolutionFallbackReason: expect.stringContaining("1080p") });
+  });
+
+  it("reacts to a monitor change even when CSS viewport dimensions stay unchanged", async () => {
+    const h = await fixture("shared-texture");
+    h.bridge.updateViewport({ ...visibleViewport, width: 3840, height: 2160 });
+    const opening = h.bridge.open({ location: "channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    vi.mocked(screen.getDisplayMatching).mockReturnValue({ bounds: { width: 2560, height: 1440 }, scaleFactor: 1 } as Electron.Display);
+    screen.emit("display-metrics-changed");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(native.instances[0].resizeCalls).toEqual([{ width: 2560, height: 1440 }]);
+    expect(h.contents.send).toHaveBeenCalledWith(LIBMPV_PRESENTER_IPC.viewportRefresh);
+  });
+
+  it("cannot change a replacement session after a native resize completes late", async () => {
+    const h = await fixture("shared-texture");
+    h.bridge.updateViewport(visibleViewport);
+    const opening = h.bridge.open({ location: "old" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    let finish!: () => void;
+    vi.spyOn(native.instances[0], "resize").mockImplementation(() => new Promise<void>((resolveResize) => { finish = resolveResize; }));
+    h.bridge.updateViewport({ ...visibleViewport, width: 3840, height: 2160, revision: 2 });
+    await vi.advanceTimersByTimeAsync(200);
+    const replacement = h.bridge.open({ location: "new" }, 0, generation(2));
+    await vi.advanceTimersByTimeAsync(50); await replacement;
+    finish(); await vi.advanceTimersByTimeAsync(50);
+    expect(native.instances).toHaveLength(2);
+    expect(await h.bridge.query("path", generation(2))).toBe("new");
+    expect(native.instances[1].destroyCalls).toBe(0);
+  });
+
+  it("reports a bounded resize release timeout and stops playback", async () => {
+    const h = await fixture("shared-texture"); h.setAutoRelease(false);
+    h.bridge.updateViewport(visibleViewport);
+    const opening = h.bridge.open({ location: "channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    h.bridge.updateViewport({ ...visibleViewport, width: 2560, height: 1440, revision: 2 });
+    await vi.advanceTimersByTimeAsync(5300);
+    expect(h.sink.event).toHaveBeenCalledWith(generation(1), { kind: "error", code: "LIBMPV_TEXTURE_RELEASE_TIMEOUT" });
+    expect(native.instances[0].resizeCalls).toHaveLength(0);
+    expect(native.instances[0].destroyCalls).toBe(1);
+  });
+
+  it("recovers a presenter when a hidden layout cancels a pending resize", async () => {
+    const h = await fixture("shared-texture");
+    h.bridge.updateViewport(visibleViewport);
+    const opening = h.bridge.open({ location: "channel" }, 0, generation(1));
+    await vi.advanceTimersByTimeAsync(50); await opening;
+    h.window.emit("enter-full-screen");
+    h.bridge.updateViewport({ ...visibleViewport, width: 2560, height: 1440, revision: 2 });
+    await vi.advanceTimersByTimeAsync(100);
+    h.bridge.updateViewport({ ...visibleViewport, visible: false, width: 2560, height: 1440, revision: 3 });
+    await vi.advanceTimersByTimeAsync(200);
+    h.bridge.updateViewport({ ...visibleViewport, revision: 4 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(native.instances[0].resizeCalls).toHaveLength(0);
+    expect(h.contents.send.mock.calls.filter(([channel]) => channel === LIBMPV_PRESENTER_IPC.start)).toHaveLength(2);
+    expect(await h.bridge.query("path", generation(1))).toBe("channel");
+  });
+
   it.each(["resolve", "reject"])("ignores an old texture send that %ss after a channel change", async (outcome) => {
     const h = await fixture("shared-texture");
     h.bridge.updateViewport(visibleViewport);

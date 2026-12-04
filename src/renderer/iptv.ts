@@ -1,10 +1,15 @@
-import { IPTV_CATALOGUE_PAGE_SIZES, IPTV_SEARCH_DEBOUNCE_MS, type IptvAccountTestStatus, type IptvCatalogueItem, type IptvGroup, type IptvSetup } from "../shared/iptv";
+import { IPTV_CATALOGUE_PAGE_SIZES, IPTV_PAGE_SIZE, IPTV_SEARCH_DEBOUNCE_MS, type IptvAccountTestStatus, type IptvCatalogueItem, type IptvGroup, type IptvSetup } from "../shared/iptv";
 import "./iptv.css";
 import { IptvChannelHistory, sameChannel } from "./iptvChannelHistory";
 import { placeProgramInWindow, timeAxisLabels } from "./liveTvPresentation";
 import { restoreVisibleFocus } from "./focus";
 
-export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navigate: () => void) {
+export function mountIptv(
+  play: (item: IptvCatalogueItem) => Promise<void>,
+  navigate: () => void,
+  stopRecording: () => void,
+  canTune: (identity: IptvCatalogueItem["identity"]) => boolean,
+) {
   const panel = document.createElement("section");
   panel.id = "iptvView";
   panel.className = "view iptv-screen is-hidden";
@@ -12,7 +17,7 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
   let visibilityGeneration = 0;
   panel.setAttribute("aria-labelledby", "iptvHeading");
   panel.innerHTML = `
-    <header class="iptv-header"><div><p class="eyebrow">Your providers</p><h1 id="iptvHeading">IPTV</h1><p data-role="summary" class="iptv-muted" role="status"></p></div><div class="iptv-provider-picker"><select data-role="provider-select" aria-label="IPTV provider"></select><button type="button" data-action="providers" aria-expanded="false">Manage providers</button></div></header>
+    <header class="iptv-header"><div><p class="eyebrow">Your providers</p><h1 id="iptvHeading">IPTV</h1><p data-role="summary" class="iptv-muted" role="status"></p></div><div class="iptv-provider-picker"><button type="button" data-action="stop-recording" hidden>Stop recording</button><select data-role="provider-select" aria-label="IPTV provider"></select><button type="button" data-action="providers" aria-expanded="false">Manage providers</button></div></header>
     <div class="iptv-layout">
       <aside class="iptv-sidebar"><h2>Providers</h2><div data-role="providers"></div><button type="button" data-action="add">Add provider</button>
         <form data-role="setup" autocomplete="off">
@@ -36,10 +41,19 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
         <section data-role="programme-details" class="iptv-programme-details" hidden aria-label="Programme details"></section>
         <div class="iptv-catalogue" data-role="catalogue" aria-label="IPTV catalogue"><p class="iptv-muted">Your catalogue will appear here after a successful connection.</p></div>
         <footer class="iptv-pagination"><label>Items per page<select data-role="page-size">${IPTV_CATALOGUE_PAGE_SIZES.map(size => `<option value="${size}">${size}</option>`).join("")}</select></label><button type="button" data-action="previous" disabled>Previous</button><span data-role="page-status" role="status"></span><button type="button" data-action="retry" hidden>Retry</button><button type="button" data-action="next" disabled>Next 50</button></footer>
+        <section class="iptv-series" data-role="series" aria-labelledby="iptvSeriesTitle" hidden>
+          <header><button type="button" data-action="close-series">Back to series</button><h2 id="iptvSeriesTitle"></h2><label>Season<select data-role="season"></select></label></header>
+          <p class="iptv-muted" data-role="episode-status" role="status"></p>
+          <button type="button" data-action="retry-episodes" hidden>Retry</button>
+          <div class="iptv-episodes" data-role="episodes"></div>
+          <footer class="iptv-pagination"><button type="button" data-action="previous-episodes" hidden>Previous episodes</button><button type="button" data-action="next-episodes" hidden>More episodes</button></footer>
+        </section>
       </div>
     </div>`;
   document.getElementById("contentScroller")!.append(panel);
   const element = <T extends HTMLElement>(selector: string) => panel.querySelector<T>(selector)!;
+  const recordingButton = element<HTMLButtonElement>("[data-action=stop-recording]");
+  recordingButton.addEventListener("click", stopRecording);
   const favouritesFilter = document.createElement("button");
   favouritesFilter.type = "button"; favouritesFilter.dataset.action = "favourites";
   favouritesFilter.textContent = "★ Favourites"; favouritesFilter.setAttribute("aria-pressed", "false");
@@ -50,6 +64,16 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
   const status = element<HTMLElement>("[data-role=status]");
   const coverage = element<HTMLElement>("[data-role=coverage]");
   const catalogue = element<HTMLElement>("[data-role=catalogue]");
+  const seriesView = element<HTMLElement>("[data-role=series]");
+  const seasonMenu = element<HTMLSelectElement>("[data-role=season]");
+  const episodeList = element<HTMLElement>("[data-role=episodes]");
+  const episodeStatus = element<HTMLElement>("[data-role=episode-status]");
+  const episodeRetry = element<HTMLButtonElement>("[data-action=retry-episodes]");
+  const episodesBack = element<HTMLButtonElement>("[data-action=previous-episodes]");
+  const episodesMore = element<HTMLButtonElement>("[data-action=next-episodes]");
+  let openSeries: IptvCatalogueItem | null = null;
+  let seriesCard: HTMLButtonElement | null = null;
+  let episodeRequest = 0;
   const search = element<HTMLInputElement>("[data-role=search]");
   const group = element<HTMLSelectElement>("[data-role=group]");
   const categorySearch = element<HTMLInputElement>("[data-role=category-search]");
@@ -79,7 +103,12 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
   let guideObserver: IntersectionObserver | null = null;
   let nowTimer: ReturnType<typeof setInterval> | undefined;
   const timeLabel = (value: string | number) => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  function watch(item: IptvCatalogueItem): void { playingItem = item; setVisible(false); void play(item); }
+  function watch(item: IptvCatalogueItem): void {
+    if (!canTune(item.identity)) return;
+    if (item.identity.contentType === "live") playingItem = item;
+    setVisible(false);
+    void play(item);
+  }
   function favouriteButton(item: IptvCatalogueItem): HTMLButtonElement {
     const button = document.createElement("button"); button.type = "button"; button.className = "iptv-favourite";
     const render = () => {
@@ -165,7 +194,7 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
   const setRemoveArmed = (armed: boolean) => { removeArmed = armed; remove.textContent = armed ? "Confirm removal" : "Remove provider"; };
 
   function resetPage(): void { page = 0; cursors = [undefined]; nextCursor = null; request++; previous.disabled = true; next.disabled = true; retry.hidden = true; catalogue.scrollTop = 0; }
-  function resetFilters(): void { search.value = ""; categorySearch.value = ""; categoryGroups = []; group.replaceChildren(new Option("All categories", "")); resetPage(); setRemoveArmed(false); }
+  function resetFilters(): void { closeSeries(); search.value = ""; categorySearch.value = ""; categoryGroups = []; group.replaceChildren(new Option("All categories", "")); resetPage(); setRemoveArmed(false); }
   function renderItems(items: IptvCatalogueItem[]): void {
     const expandedGuide = guideMode && type === "live";
     search.placeholder = expandedGuide ? "Channel or programme title (shown time range)" : "Channel name, number or title";
@@ -243,10 +272,88 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
       art.append(fallback, image);
       const title = document.createElement("h3"); title.textContent = item.name; title.title = item.name;
       const meta = document.createElement("p"); meta.textContent = item.groupName || (type === "movie" ? "Movie" : "Series"); meta.title = meta.textContent;
-      card.append(art, title, meta); catalogue.append(card);
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "iptv-poster-action";
+      action.textContent = item.identity.contentType === "movie" ? "Play" : "Episodes";
+      action.setAttribute("aria-label", `${item.identity.contentType === "movie" ? "Play" : "Browse episodes of"} ${item.name}`);
+      action.addEventListener("click", () => {
+        if (item.identity.contentType === "movie") watch(item);
+        else showSeries(item, action);
+      });
+      card.append(art, title, meta, action); catalogue.append(card);
       pending.set(card, { item, image, fallback }); guideObserver.observe(card);
     }
   }
+
+  function showSeries(item: IptvCatalogueItem, action: HTMLButtonElement): void {
+    openSeries = item;
+    seriesCard = action;
+    seriesView.hidden = false;
+    panel.classList.add("is-series-open");
+    element<HTMLElement>("#iptvSeriesTitle").textContent = item.name;
+    seasonMenu.replaceChildren();
+    element<HTMLButtonElement>("[data-action=close-series]").focus();
+    void loadEpisodes();
+  }
+
+  function closeSeries(restoreFocus = false): void {
+    if (!openSeries) return;
+    openSeries = null;
+    episodeRequest++;
+    seriesView.hidden = true;
+    panel.classList.remove("is-series-open");
+    if (restoreFocus) restoreVisibleFocus(seriesCard, element<HTMLButtonElement>("[data-type=series]"));
+    seriesCard = null;
+  }
+
+  async function loadEpisodes(season?: number, offset = 0): Promise<void> {
+    if (!openSeries) return;
+    const generation = ++episodeRequest;
+    const identity = openSeries.identity;
+    seasonMenu.disabled = true;
+    episodesBack.hidden = episodesMore.hidden = episodeRetry.hidden = true;
+    episodeList.replaceChildren();
+    episodeStatus.textContent = "Loading episodes…";
+    try {
+      const result = await window.iptv.series({ ...identity, contentType: "series", season, offset });
+      if (generation !== episodeRequest) return;
+      seasonMenu.replaceChildren(...result.seasons.map(entry => new Option(entry.name, String(entry.number))));
+      if (result.season !== null) seasonMenu.value = String(result.season);
+      seasonMenu.disabled = !result.seasons.length;
+      episodeStatus.textContent = result.episodes.length ? "" : "This provider has no episodes for this selection.";
+      for (const episode of result.episodes) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const number = document.createElement("span");
+        number.textContent = episode.number === null ? "Play" : `Episode ${episode.number}`;
+        const title = document.createElement("strong");
+        title.textContent = episode.name;
+        button.append(number, title);
+        button.addEventListener("click", () => watch(episode));
+        episodeList.append(button);
+      }
+      episodeList.scrollTop = 0;
+      if (offset > 0 && result.season !== null) {
+        const currentSeason = result.season;
+        episodesBack.hidden = false;
+        episodesBack.onclick = () => void loadEpisodes(currentSeason, Math.max(0, offset - IPTV_PAGE_SIZE));
+      }
+      if (result.nextOffset !== null && result.season !== null) {
+        const { season: currentSeason, nextOffset } = result;
+        episodesMore.hidden = false;
+        episodesMore.onclick = () => void loadEpisodes(currentSeason, nextOffset);
+      }
+    } catch (error) {
+      if (generation !== episodeRequest) return;
+      episodeStatus.textContent = errorText(error);
+      seasonMenu.disabled = !seasonMenu.options.length;
+      episodeRetry.hidden = false;
+      episodeRetry.onclick = () => void loadEpisodes(season, offset);
+    }
+  }
+  element<HTMLButtonElement>("[data-action=close-series]").addEventListener("click", () => closeSeries(true));
+  seasonMenu.addEventListener("change", () => void loadEpisodes(Number(seasonMenu.value)));
   function observeNowPlaying(rows: Array<{ row: HTMLElement; label: HTMLElement; item: IptvCatalogueItem }>): void {
     const generation = guideGeneration;
     const pending = new Map(rows.map(entry => [entry.row, entry]));
@@ -481,6 +588,11 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
   retry.addEventListener("click", () => { void loadPage(); });
   return {
     element: panel,
+    setRecording: (fileName: string | null, pending: boolean) => {
+      recordingButton.hidden = !fileName;
+      recordingButton.disabled = pending;
+      recordingButton.title = fileName ?? "";
+    },
     watch,
     currentChannel: () => history.current || playingItem,
     previousChannel: () => history.previous,
@@ -490,8 +602,7 @@ export function mountIptv(play: (item: IptvCatalogueItem) => Promise<void>, navi
     lastChannel: () => { if (history.previous) watch(history.previous); },
     setVisible,
     open,
-    openGuide: () => { guideMode = true; type = "live"; element<HTMLButtonElement>("[data-action=guide]").setAttribute("aria-pressed", "true"); element<HTMLElement>("[data-role=guide-navigation]").hidden = false; open(); renderProvider(); void loadPage(); },
-    goLive: () => { if (playingItem) watch(playingItem); },
+    openGuide: () => { closeSeries(); guideMode = true; type = "live"; element<HTMLButtonElement>("[data-action=guide]").setAttribute("aria-pressed", "true"); element<HTMLElement>("[data-role=guide-navigation]").hidden = false; open(); renderProvider(); void loadPage(); },
     changeChannel: (direction: number) => {
       const channels = pageItems.filter(item => item.identity.contentType === "live");
       const index = channels.findIndex(item => item.identity.itemId === playingItem?.identity.itemId);

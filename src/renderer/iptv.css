@@ -6,7 +6,7 @@
 .iptv-header { align-items: center; flex-shrink: 0; }
 .iptv-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; min-height: 0; flex: 1; }
 .iptv-sidebar { display: none; overflow: auto; padding-right: 20px; border-right: 1px solid var(--line); }
-.iptv-provider-picker { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.iptv-provider-picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; min-width: 0; }
 .iptv-provider-picker select { max-width: 240px; }
 .iptv-provider-picker button { flex-shrink: 0; }
 .iptv-header .eyebrow { margin: 0 0 3px; }
@@ -50,12 +50,24 @@
 .iptv-guide-channel .iptv-favourite { margin-right: 5px; }
 .iptv-catalogue.is-poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 24px 18px; align-content: start; padding: 18px 8px 18px 0; }
 .is-poster-grid > .iptv-muted { grid-column: 1 / -1; }
-.iptv-item.iptv-poster-card { display: block; min-width: 0; border: 0; padding: 0; }
+.iptv-item.iptv-poster-card { position: relative; display: block; min-width: 0; border: 0; padding: 0; }
 .iptv-poster-art { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: linear-gradient(145deg, #332448, #151322); border: 1px solid var(--line); }
 .iptv-poster-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .iptv-poster-fallback { position: absolute; inset: 0; display: grid; place-items: center; font: 600 38px Spectral, serif; color: var(--ss-lavender); }
 .iptv-poster-card h3 { margin: 10px 0 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .iptv-poster-card p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.iptv-screen .iptv-poster-action { margin-top: 8px; padding: 5px 10px; }
+.iptv-poster-action::after { content: ""; position: absolute; inset: 0; border-radius: 10px; }
+.iptv-poster-action:hover::after, .iptv-poster-action:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 4px; }
+.iptv-screen.is-series-open .iptv-main > :not(.iptv-tabs, .iptv-series) { display: none; }
+.iptv-series { display: flex; flex: 1; flex-direction: column; min-height: 0; margin-top: 18px; }
+.iptv-series > header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; }
+.iptv-series h2 { flex: 1; min-width: 120px; margin: 0; overflow-wrap: anywhere; }
+.iptv-series label { min-width: 130px; margin: 0; }
+.iptv-episodes { overflow: auto; flex: 1; min-height: 0; }
+.iptv-screen .iptv-episodes button { display: grid; width: 100%; gap: 4px; text-align: left; margin-bottom: 6px; overflow-wrap: anywhere; }
+.iptv-episodes button span { color: var(--muted); font-size: 12px; }
+.iptv-series [data-action=retry-episodes] { align-self: flex-start; }
 .iptv-guide-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 10px; }
 .iptv-guide-row, .iptv-guide-axis { display: grid; grid-template-columns: 190px minmax(600px, 1fr); min-width: 800px; }
 .iptv-guide-axis { position: sticky; top: 0; z-index: 2; background: #151021; padding: 10px 0; font-size: 12px; }

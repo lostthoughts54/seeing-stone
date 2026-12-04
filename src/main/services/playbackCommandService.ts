@@ -1,4 +1,5 @@
 import type { MediaItem, PlaybackStartResult, PlaybackState } from "../../shared/contracts";
+import type { IptvPlayableIdentity } from "../../shared/iptv";
 import { AppError } from "./errors";
 import type { PlayerActionOrigin, PlayerController } from "./playerController";
 import type { PlaybackQueueStore } from "./playbackQueue";
@@ -23,6 +24,7 @@ export class PlaybackCommandService {
     private readonly api: CommandApi,
     private readonly queue: PlaybackQueueStore,
     private readonly getCachedItem: (itemId: string) => Promise<MediaItem | null> = async () => null,
+    private readonly assertIptvTuneAvailable?: (identity: IptvPlayableIdentity) => void,
   ) {}
 
   setSyncPlay(syncPlay: SyncPlayService): void {
@@ -95,23 +97,23 @@ export class PlaybackCommandService {
 
   async goLive(): Promise<PlaybackStartResult> {
     const state = this.player.getState();
-    if (state.iptvIdentity) return this.startIptv(state.iptvIdentity);
+    if (state.iptvIdentity?.contentType === "live") return this.startIptv(state.iptvIdentity);
     if (state.contentKind !== "live-tv" || !state.itemId) throw new AppError("LIVE_TV_COMMAND_UNAVAILABLE", "Live TV is not active.", 422);
     return this.startLive(state.itemId);
   }
 
   async navigateLive(direction: -1 | 1): Promise<PlaybackStartResult> {
     const state = this.player.getState();
-    if (state.iptvIdentity) throw new AppError("IPTV_CHANNEL_SELECTION", "Choose another channel from the IPTV catalogue.", 422);
+    if (state.iptvIdentity?.contentType === "live") throw new AppError("IPTV_CHANNEL_SELECTION", "Choose another channel from the IPTV catalogue.", 422);
     if (state.contentKind !== "live-tv" || !state.itemId || !this.liveTv) throw new AppError("LIVE_TV_COMMAND_UNAVAILABLE", "Live TV is not active.", 422);
     const channelId = await this.liveTv.getNeighbor(state.itemId, direction);
     if (!channelId) throw new AppError("LIVE_TV_COMMAND_UNAVAILABLE", "No adjacent channel is available.", 422);
     return this.startLive(channelId);
   }
 
-  async startIptv(identity: import("../../shared/iptv").IptvPlayableIdentity): Promise<PlaybackStartResult> {
+  async startIptv(identity: IptvPlayableIdentity): Promise<PlaybackStartResult> {
     if (this.isWatchPartyJoined()) throw new AppError("IPTV_WATCH_PARTY_UNAVAILABLE", "Leave your watch party before starting IPTV.", 409);
-    if (identity.contentType !== "live") throw new AppError("IPTV_PLAYBACK_UNAVAILABLE", "Movie and episode playback is coming in a later update.", 422);
+    this.assertIptvTuneAvailable?.(identity);
     const result = await this.player.loadItem(`iptv:${identity.providerId}:${identity.contentType}:${identity.itemId}`, "start-over", { origin: "local-user", iptvIdentity: identity });
     this.queue.reset();
     return result;
@@ -125,11 +127,8 @@ export class PlaybackCommandService {
   }
 
   async seek(playbackId: string, positionTicks: number, origin: PlayerActionOrigin = "companion"): Promise<PlaybackState> {
-    const state = this.assertPlayback(playbackId);
+    this.assertPlayback(playbackId);
     if (this.features?.isJoined()) return this.features.requestSeek(positionTicks);
-    if (state.contentKind === "live-tv") {
-      throw new AppError("LIVE_TV_SEEK_UNAVAILABLE", "Use Go Live to return to the current live edge.", 422);
-    }
     if (this.syncPlay?.isJoined()) return this.syncPlay.requestSeek(positionTicks);
     return this.player.seek(playbackId, positionTicks, { origin });
   }
@@ -204,7 +203,7 @@ export class PlaybackCommandService {
 
   async navigateAdjacentEpisode(direction: -1 | 1): Promise<PlaybackStartResult | null> {
     const state = this.player.getState();
-    if (!state.itemId || state.contentKind === "live-tv") return null;
+    if (!state.itemId || state.iptvIdentity || state.contentKind === "live-tv") return null;
     const current = await this.api.getDetails(state.itemId);
     if (current.type !== "Episode" || !current.seriesId || !current.seasonId) return null;
     const episodes = await this.api.getEpisodes(current.seriesId, current.seasonId);

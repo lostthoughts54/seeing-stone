@@ -19,6 +19,7 @@ import {
   type SmartSeriesRecord,
   type IptvProviderRecord,
   type IptvCatalogueOperation,
+  type IptvCatalogueRecord,
 } from "./persistenceTypes";
 
 const port = parentPort;
@@ -1216,9 +1217,17 @@ function iptvCatalogue(operation: IptvCatalogueOperation): unknown {
       WHERE snapshot_id=? AND content_type=? AND ${playable} AND group_id IS NOT NULL GROUP BY group_id ORDER BY name,group_id LIMIT 10000`)
       .all(String(active.snapshot_id), operation.contentType).map((row) => ({ id: String(row.group_id), name: String(row.name ?? row.group_id), count: Number(row.count) }));
   }
+  const favourite = "(content_type='live' AND EXISTS (SELECT 1 FROM iptv_channel_favourites f WHERE f.provider_id=iptv_catalogue_items.provider_id AND f.channel_id=iptv_catalogue_items.item_id))";
+  const selectRows = `SELECT content_type,item_id,name,name_key,group_id,group_name,channel_number,${favourite} AS favourite FROM iptv_catalogue_items`;
+  if (operation.action === "searchLive") {
+    if (!active || !operation.terms.length) return [];
+    const names = operation.terms.map(() => "instr(name_key, ?) > 0").join(" OR ");
+    return db().prepare(`${selectRows} WHERE provider_id=? AND snapshot_id=? AND content_type='live' AND ${playable}
+      AND (${names}) ORDER BY favourite DESC,name_key,item_id LIMIT ?`)
+      .all(providerId, String(active.snapshot_id), ...operation.terms, operation.limit).map(iptvCatalogueRow);
+  }
   if (!active || active.snapshot_id !== operation.snapshotId) throw new PersistenceWorkerError("IPTV_SNAPSHOT_STALE", "The catalogue changed. Search again.");
   const clauses = ["provider_id=?", "snapshot_id=?", "content_type=?", playable];
-  const favourite = "(content_type='live' AND EXISTS (SELECT 1 FROM iptv_channel_favourites f WHERE f.provider_id=iptv_catalogue_items.provider_id AND f.channel_id=iptv_catalogue_items.item_id))";
   if (operation.favouritesOnly) clauses.push(favourite);
   const values: Array<string | number> = [providerId, operation.snapshotId, operation.contentType];
   if (operation.groupId !== null) { clauses.push("group_id=?"); values.push(operation.groupId); }
@@ -1236,9 +1245,18 @@ function iptvCatalogue(operation: IptvCatalogueOperation): unknown {
     }
   }
   const order = operation.contentType === "live" ? "favourite DESC,name_key,item_id" : "name_key,item_id";
-  return db().prepare(`SELECT content_type,item_id,name,name_key,group_id,group_name,channel_number,${favourite} AS favourite FROM iptv_catalogue_items
+  return db().prepare(`${selectRows}
     WHERE ${clauses.join(" AND ")} ORDER BY ${order} LIMIT ?`).all(...values, operation.limit)
-    .map((row) => ({ contentType: row.content_type, itemId: row.item_id, name: row.name, nameKey: row.name_key, groupId: row.group_id, groupName: row.group_name, channelNumber: row.channel_number, favourite: Boolean(row.favourite) }));
+    .map(iptvCatalogueRow);
+}
+
+function iptvCatalogueRow(row: Record<string, unknown>): IptvCatalogueRecord {
+  return {
+    contentType: row.content_type as IptvCatalogueRecord["contentType"], itemId: String(row.item_id), name: String(row.name),
+    nameKey: String(row.name_key), groupId: row.group_id === null ? null : String(row.group_id),
+    groupName: row.group_name === null ? null : String(row.group_name), channelNumber: row.channel_number === null ? null : String(row.channel_number),
+    favourite: Boolean(row.favourite),
+  };
 }
 
 function execute(operation: PersistenceOperation): unknown {

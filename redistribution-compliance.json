@@ -51,9 +51,18 @@
     "scripts/build-libmpv-native-bridge.ps1",
     "scripts/stage-libmpv-runtime.ps1",
     "assets/mpv/licenses",
-    "native-licenses"
+    "native-licenses",
+    "scripts/patch-libmpv-runtime.mjs",
+    "native/libmpv-runtime/patches"
   ],
   "sourceArchives": [
+    {
+      "filename": "Seeing-Stone-0.7.6-bridge-source-1e3ab182aab9.zip",
+      "url": "urn:sha256:2715a172105f34f38cc34a51c5e6dbc37e7372b4f3173cb31c9756c7c4b12e7e",
+      "localPath": "artifacts/Seeing-Stone-0.7.6-bridge-source-1e3ab182aab9.zip",
+      "sha256": "2715a172105f34f38cc34a51c5e6dbc37e7372b4f3173cb31c9756c7c4b12e7e",
+      "inclusion": "required-corresponding-source"
+    },
     {
       "filename": "Seeing-Stone-0.7.3-source-f274eb7.zip",
       "url": "https://github.com/lostthoughts54/seeing-stone/archive/f274eb7be60bd75df4d5e32aed6d0ff847446b8b.zip",
@@ -257,9 +266,9 @@
   "components": [
     {
       "id": "seeing-stone",
-      "owner": "Seeing Stone 0.7.4",
+      "owner": "Seeing Stone application 0.7.6",
       "name": "Seeing Stone application",
-      "version": "0.7.4",
+      "version": "0.7.6",
       "license": "GPL-2.0-or-later",
       "obligation": "source-required",
       "noticeFiles": [
@@ -268,17 +277,17 @@
       "artifacts": [
         "Seeing Stone.exe"
       ],
-      "source": "application-source/ inside Seeing-Stone-0.7.4-corresponding-source.zip"
+      "source": "application-source/ inside Seeing-Stone-0.7.6-corresponding-source.zip"
     },
     {
       "id": "seeing-stone-bridge",
-      "owner": "Seeing Stone 0.7.2",
-      "name": "Seeing Stone native libmpv bridge (reused unchanged)",
-      "version": "0.7.2",
-      "revision": "f274eb7be60bd75df4d5e32aed6d0ff847446b8b",
+      "owner": "Seeing Stone 0.7.6",
+      "name": "Seeing Stone native libmpv bridge",
+      "version": "0.7.6",
+      "revision": "sha256:1e3ab182aab9b09afc8fbeeef6ac40d9c54cab7230d400df8730f48b0c55cd06",
       "license": "GPL-2.0-or-later",
       "obligation": "source-required",
-      "sourceArchive": "Seeing-Stone-0.7.3-source-f274eb7.zip",
+      "sourceArchive": "Seeing-Stone-0.7.6-bridge-source-1e3ab182aab9.zip",
       "noticeFiles": [
         "LICENSE"
       ],

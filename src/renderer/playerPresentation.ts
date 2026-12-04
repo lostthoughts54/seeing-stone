@@ -103,6 +103,20 @@ export function timelineTicks(value: number, durationTicks: number, maximum = 10
   return Math.max(0, Math.min(durationTicks, Math.round((value / maximum) * durationTicks)));
 }
 
+export function playerTimelineBounds(playback: PlaybackState | null): { start: number; end: number; seekEnd: number } {
+  if (playback?.contentKind === "live-tv") {
+    const range = playback.liveSeekRange;
+    return { start: range?.startTicks ?? 0, end: range?.endTicks ?? 0, seekEnd: range?.endTicks ?? 0 };
+  }
+  const end = playback?.durationTicks ?? 0;
+  return { start: 0, end, seekEnd: playback?.seekableUntilTicks ?? end };
+}
+
+export function liveDelayLabel(positionTicks: number, edgeTicks: number): string {
+  const delay = edgeTicks - positionTicks;
+  return delay >= PLAYBACK_TICKS_PER_SECOND ? `−${formatPlaybackTime(delay)}` : "0:00";
+}
+
 function stripTrailingZero(value: string): string {
   return value.endsWith(".0") ? value.slice(0, -2) : value;
 }

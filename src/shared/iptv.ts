@@ -36,7 +36,11 @@ export interface IptvProviderSummary { providerId: string; kind: IptvProviderKin
 export const IPTV_IPC = {
   setup: "iptv:setup", list: "iptv:list", remove: "iptv:remove", refresh: "iptv:refresh",
   catalogue: "iptv:catalogue", groups: "iptv:groups", play: "iptv:play", schedule: "iptv:schedule", poster: "iptv:poster", favourite: "iptv:favourite",
+  series: "iptv:series",
+  startRecording: "iptv:recording-start",
+  stopRecording: "iptv:recording-stop",
 } as const;
+export const IPTV_RECORDING_CHANGED = "iptv:recording-changed";
 export const iptvProviderInputSchema = z.object({ providerId: iptvProviderIdSchema }).strict();
 export const iptvGroupsSchema = z.object({ providerId: iptvProviderIdSchema, contentType: z.enum(["live", "movie", "series"]) }).strict();
 export interface IptvGroup { id: string; name: string; count: number }
@@ -48,7 +52,11 @@ export interface IptvAccountTestStatus {
   lastSuccessfulAt: string | null;
   counts: { live: number; movie: number; series: number };
 }
-/** Available account/catalogue testing slice. Additional bridge methods land with their services. */
+export type IptvRecordingUpdate =
+  | { fileName: string; outcome: "recording"; identity: IptvPlayableIdentity }
+  | { fileName: string; outcome: "saved" | "interrupted" };
+
+/** Direct IPTV operations exposed to the desktop renderer. */
 export interface IptvAccountBridge {
   favourite(input: z.input<typeof iptvFavouriteSchema>): Promise<void>;
   poster(input: z.input<typeof iptvPosterSchema>): Promise<string | null>;
@@ -60,12 +68,21 @@ export interface IptvAccountBridge {
   refresh(input: { providerId: string }): Promise<void>;
   catalogue(input: z.input<typeof iptvCatalogueSchema>): Promise<IptvPage<IptvCatalogueItem>>;
   groups(input: z.input<typeof iptvGroupsSchema>): Promise<IptvGroup[]>;
+  series(input: z.input<typeof iptvSeriesSchema>): Promise<IptvSeriesPage>;
+  startRecording(input: import("./contracts").PlaybackIdInput): Promise<void>;
+  stopRecording(): Promise<void>;
+  onRecordingChanged(listener: (update: IptvRecordingUpdate) => void): () => void;
 }
 
 export const iptvIdentitySchema = z.object({
   providerId: iptvProviderIdSchema, contentType: z.enum(["live", "movie", "series", "episode"]), itemId,
 }).strict();
 export const iptvPosterSchema = iptvIdentitySchema.extend({ contentType: z.enum(["movie", "series"]) });
+export const iptvSeriesSchema = iptvIdentitySchema.extend({
+  contentType: z.literal("series"),
+  season: z.number().int().min(0).max(9999).optional(),
+  offset: z.number().int().min(0).max(10000).optional(),
+});
 export const iptvFavouriteSchema = z.object({ providerId: iptvProviderIdSchema, channelId: itemId, favourite: z.boolean() }).strict();
 export type IptvIdentity = z.infer<typeof iptvIdentitySchema>;
 export type IptvPlayableIdentity = IptvIdentity & { contentType: "live" | "movie" | "episode" };
@@ -118,6 +135,12 @@ export interface IptvProviderStatus {
 export interface IptvCatalogueItem {
   identity: IptvIdentity; name: string; groupId: string | null; groupName: string | null;
   channelNumber: string | null; favourite: boolean; hidden: boolean;
+}
+export interface IptvSeriesPage {
+  seasons: Array<{ number: number; name: string }>;
+  season: number | null;
+  episodes: Array<IptvCatalogueItem & { number: number | null }>;
+  nextOffset: number | null;
 }
 export interface IptvProgramme {
   programmeId: string; channel: IptvCatalogueItem;

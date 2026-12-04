@@ -76,6 +76,61 @@ contains the Electron client built from the accepted `0.3.0` interface baseline.
 
 ## Try it
 
+### Live TV recording
+
+Pause, rewind, or scrub back through the live buffer, then choose **Go Live** to
+return to the broadcast. **Record** saves the currently airing guide programme
+to Jellyfin. With Direct IPTV, **Record** opens a save dialog in your Windows
+Videos folder for a local MKV. Viewing and recording the same IPTV channel
+share one provider stream. Stop the recording before tuning to another IPTV
+channel.
+
+### Sports Hub
+
+Open **Sports** and expand **Schedule feed settings**. For free access without an account, copy the compressed **Sports** guide URL from [EPGTalk](https://epgtalk.com/), paste it in **EPGTalk Sports guide URL**, and select **Connect free guide**. Seeing Stone shows the named NFL and college games in the guide for today and the next two days in your time zone. It caches the guide locally and checks it at most twice a day. EPGTalk compiles listings from sources including ESPN and [TVmaze (CC BY-SA)](https://www.tvmaze.com/api).
+
+You can also use a [free Big Balls Sports Data API key](https://bigballsdata.com/pricing) with **American Football** enabled. Paste the key and choose **Connect schedule feed** to use that schedule instead. The saved source and schedule cache use Windows-protected storage.
+
+Select a game to find and tune channels from Jellyfin Live TV or direct Xtream. The schedule supplies the game and, when available, the network. A generic guide listing such as **College Football** leaves the matchup unverified, and a regional network assignment may still need a specific guide listing. JSON import is available for a schedule you already have.
+
+### NVIDIA RTX video upscaling
+
+The profile menu and the player's settings include **RTX video upscaling**:
+**Automatic (NVIDIA RTX)** (the default) or **Off**. On an RTX GPU, eligible SDR
+video is enlarged using mpv's NVIDIA D3D11 video-processing extension before
+subtitles are drawn. Enable **Super Resolution** in the NVIDIA app's video
+settings as well; the driver controls whether the enhancement runs and its quality.
+
+Automatic mode follows the video viewport, caps enlargement at 2×, and skips
+video that does not need enlarging. The player automatically sizes its SDR
+output to the viewport's physical pixels, capped at the current monitor and
+3840×2160. A 1440p monitor therefore never requests 4K output or 4K RTX scaling.
+Window resizing, fullscreen, and monitor/DPI changes resize the output without
+restarting playback. Playback information shows source resolution, actual output
+size, presented FPS, and any allocation fallback separately. 4K60 performance
+depends on codec hardware decoding, the GPU, and network throughput; native HDR
+display output is not supported (HDR sources are tone-mapped to SDR).
+HDR, unsupported GPUs and
+incompatible decoding paths keep ordinary playback. If the filter fails, it is
+removed for that session. YouTube embeds use their separate browser video path.
+
+The controlled mpv build includes the hash-checked ANGLE device-query patch in
+`native/libmpv-runtime/patches`. Rebuild/stage the native runtime when updating
+from an older build. `electron scripts/libmpv-integrated-transport-smoke.cjs --rtx`
+checks actual enlarged frames, driver-extension confirmation, and the settings
+control on a supported NVIDIA machine.
+
+For local 4K acceptance, run `pnpm run generate:4k-fixtures -- --sustained`
+(FFmpeg with NVENC, or add `--software`), then `pnpm run test:libmpv-4k-native`.
+Fixtures are generated under `.runtime/4k-fixtures` and are not distributed.
+The native check covers 4K textures, codecs, HDR-to-SDR rendering, audio tracks,
+and repeated paused resizing. For sustained production presentation, run
+`electron scripts/libmpv-integrated-transport-smoke.cjs --fixture=.runtime/4k-fixtures/h264-60-long.mkv --performance-seconds=60`;
+repeat for `hevc` and `av1`. Add `--http-source --http-subtitle` to check streamed
+media and subtitles, and `--resize-output` for output-size transitions.
+Use `--require-4k-display` on a physical 4K display to certify 4K presentation;
+native texture tests on a smaller monitor do not certify physical 4K output.
+
 For a movie night that mixes Jellyfin and YouTube, open **Watch Parties** and
 create a room in the main **Watch Party** section. Your friend joins that same
 room once. Paste a trailer link and choose **Watch now**, or search the Jellyfin

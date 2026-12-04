@@ -152,20 +152,24 @@ export function parsePlaybackTracks(value: unknown): { audioTracks: PlaybackTrac
   return { audioTracks, subtitleTracks };
 }
 
-export function confirmedProgressiveRangeEndTicks(value: unknown): number | null {
-  if (!value || typeof value !== "object") return null;
-  const state = value as { "bof-cached"?: unknown; "seekable-ranges"?: unknown };
-  if (state["bof-cached"] !== true || !Array.isArray(state["seekable-ranges"])) return null;
-  const ranges = state["seekable-ranges"]
+function demuxerSeekRanges(value: unknown): Array<{ start: number; end: number }> {
+  if (!value || typeof value !== "object") return [];
+  const ranges = (value as { "seekable-ranges"?: unknown })["seekable-ranges"];
+  if (!Array.isArray(ranges)) return [];
+  return ranges
     .map((entry) => entry && typeof entry === "object" ? entry as { start?: unknown; end?: unknown } : null)
     .filter((entry): entry is { start: number; end: number } => Boolean(entry
       && typeof entry.start === "number" && Number.isFinite(entry.start)
       && typeof entry.end === "number" && Number.isFinite(entry.end)
       && entry.end >= entry.start))
     .sort((left, right) => left.start - right.start);
+}
+
+export function confirmedProgressiveRangeEndTicks(value: unknown): number | null {
+  if (!value || typeof value !== "object" || (value as { "bof-cached"?: unknown })["bof-cached"] !== true) return null;
   let end = 0;
   let found = false;
-  for (const range of ranges) {
+  for (const range of demuxerSeekRanges(value)) {
     if (!found && range.start <= 0.001) {
       end = Math.max(0, range.end);
       found = true;
@@ -174,6 +178,22 @@ export function confirmedProgressiveRangeEndTicks(value: unknown): number | null
     }
   }
   return found ? Math.max(0, Math.floor(end * TICKS_PER_SECOND)) : null;
+}
+
+export function bufferedLiveRange(value: unknown, positionTicks: number): PlaybackState["liveSeekRange"] {
+  const merged: Array<{ startTicks: number; endTicks: number }> = [];
+  for (const range of demuxerSeekRanges(value)) {
+    const startTicks = Math.max(0, Math.ceil(range.start * TICKS_PER_SECOND));
+    const endTicks = Math.floor(range.end * TICKS_PER_SECOND);
+    if (!Number.isSafeInteger(startTicks) || !Number.isSafeInteger(endTicks) || endTicks <= startTicks) continue;
+    const previous = merged.at(-1);
+    if (previous && startTicks <= previous.endTicks) previous.endTicks = Math.max(previous.endTicks, endTicks);
+    else merged.push({ startTicks, endTicks });
+  }
+  const distance = ({ startTicks, endTicks }: { startTicks: number; endTicks: number }): number =>
+    Math.max(startTicks - positionTicks, positionTicks - endTicks, 0);
+  return merged.reduce<PlaybackState["liveSeekRange"]>((closest, range) =>
+    !closest || distance(range) < distance(closest) ? range : closest, undefined);
 }
 
 export class MpvPlayerService implements PlayerController {
@@ -429,12 +449,26 @@ export class MpvPlayerService implements PlayerController {
     context: PlayerCommandContext = { origin: "local-user" },
   ): Promise<PlaybackState> {
     this.assertPlayback(playbackId);
-    if (this.state.seekableUntilTicks !== null && positionTicks > this.state.seekableUntilTicks) {
+    const live = this.source?.contentKind === "live-tv";
+    const liveRange = live ? this.state.liveSeekRange : undefined;
+    if (live && !liveRange) throw new AppError("LIVE_TV_SEEK_UNAVAILABLE", "Live TV is still building a rewind buffer.", 422);
+    if (!live && this.state.seekableUntilTicks !== null && positionTicks > this.state.seekableUntilTicks) {
       throw new AppError("SEEK_NOT_DOWNLOADED", "That position has not downloaded yet.", 409);
     }
-    const bounded = Math.max(0, Math.min(positionTicks, this.state.durationTicks || positionTicks));
-    this.pendingSeek = { positionTicks: bounded, expiresAt: performance.now() + 5000 };
-    if (this.source?.usesServerTimelineOffset) {
+    const minimum = liveRange?.startTicks ?? 0;
+    const maximum = liveRange?.endTicks ?? (this.state.durationTicks || positionTicks);
+    const bounded = Math.max(minimum, Math.min(maximum, positionTicks));
+    const pending = { positionTicks: bounded, expiresAt: performance.now() + 5000 };
+    this.pendingSeek = pending;
+    if (live) {
+      try {
+        await this.command(["seek", bounded / TICKS_PER_SECOND, "absolute+exact"]);
+      } catch {
+        if (this.pendingSeek === pending) this.pendingSeek = null;
+        this.assertPlayback(playbackId);
+        throw new AppError("LIVE_TV_SEEK_UNAVAILABLE", "That part of the live buffer could not be played.", 422);
+      }
+    } else if (this.source?.usesServerTimelineOffset) {
       await this.restartAt(bounded);
     } else {
       try {
@@ -888,6 +922,7 @@ export class MpvPlayerService implements PlayerController {
     const session = await this.libMpvHost.open({
       location: playbackTargets.media,
       initialPaused: paused,
+      ...(this.source?.contentKind === "live-tv" ? { liveTimeshift: true } : {}),
       ...(startupTimeoutMilliseconds === undefined ? {} : { startupTimeoutMilliseconds }),
     }, positionTicks);
     const ipc = new LibMpvCommandClient(session, (listener) => this.libMpvHost!.onEvent(listener));
@@ -978,6 +1013,13 @@ export class MpvPlayerService implements PlayerController {
         : runtime.inputConfig}`,
       `--input-ipc-server=${pipePath}`,
       `--start=${positionTicks / TICKS_PER_SECOND}`,
+      ...(this.source?.contentKind === "live-tv" ? [
+        "--cache=yes",
+        "--force-seekable=yes",
+        "--demuxer-max-bytes=256MiB",
+        "--demuxer-max-back-bytes=256MiB",
+        "--demuxer-donate-buffer=no",
+      ] : []),
       ...(paused ? ["--pause=yes"] : []),
       "--",
       playbackTargets.media,
@@ -1220,7 +1262,7 @@ export class MpvPlayerService implements PlayerController {
         await this.stop(completedSource.playbackId, "ended", { origin: "system" });
         return;
       }
-      if (this.state.contentKind === "live-tv") {
+      if (completedSource.iptvIdentity || this.state.contentKind === "live-tv") {
         await this.stop(completedSource.playbackId, "ended", { origin: "system" });
         return;
       }
@@ -1621,7 +1663,9 @@ export class MpvPlayerService implements PlayerController {
         };
       }
     }
-    if (message.name === "duration" && typeof message.data === "number") next.durationTicks = Math.max(next.durationTicks, Math.round(message.data * TICKS_PER_SECOND));
+    if (message.name === "duration" && typeof message.data === "number" && this.source?.contentKind !== "live-tv") {
+      next.durationTicks = Math.max(next.durationTicks, Math.round(message.data * TICKS_PER_SECOND));
+    }
     if (message.name === "time-pos" && typeof message.data === "number") {
       const pending = this.pendingSeek;
       if (pending && now > pending.expiresAt) this.pendingSeek = null;
@@ -1650,7 +1694,7 @@ export class MpvPlayerService implements PlayerController {
       }
     }
     if (message.name === "seeking" && typeof message.data === "boolean") next.seeking = message.data;
-    if (message.name === "seekable" && typeof message.data === "boolean") {
+    if (message.name === "seekable" && typeof message.data === "boolean" && this.source?.contentKind !== "live-tv") {
       next.seekable = this.source?.usesServerTimelineOffset ? true : message.data;
     }
     if (message.name === "volume" && typeof message.data === "number" && Number.isFinite(message.data)) {
@@ -1669,7 +1713,12 @@ export class MpvPlayerService implements PlayerController {
         next.diagnostics = { ...next.diagnostics!, bufferAheadTicks: Math.max(0, Math.round(message.data * TICKS_PER_SECOND)) };
       }
     }
-    if (message.name === "demuxer-cache-state" && this.source?.sourceKind === "downloading") {
+    if (message.name === "demuxer-cache-state" && this.source?.contentKind === "live-tv") {
+      const range = bufferedLiveRange(message.data, next.positionTicks);
+      next.seekable = Boolean(range);
+      if (range) next.liveSeekRange = range;
+      else delete next.liveSeekRange;
+    } else if (message.name === "demuxer-cache-state" && this.source?.sourceKind === "downloading") {
       const confirmed = this.confirmedProgressiveRangeEnd(message.data);
       if (confirmed !== null) {
         next.seekableUntilTicks = Math.max(next.seekableUntilTicks ?? 0, confirmed);
@@ -1702,8 +1751,16 @@ export class MpvPlayerService implements PlayerController {
     }
     if (message.name === "seeing-stone-frame-stats" && message.data && typeof message.data === "object") {
       const stats = message.data as Record<string, unknown>;
+      const dimension = (value: unknown, limit: number): number | null =>
+        typeof value === "number" && Number.isInteger(value) && value >= 16 && value <= limit ? value : null;
       next.diagnostics = {
         ...next.diagnostics!,
+        outputWidth: dimension(stats.outputWidth, 3840),
+        outputHeight: dimension(stats.outputHeight, 2160),
+        presentationFps: typeof stats.presentationFps === "number" && Number.isFinite(stats.presentationFps)
+          && stats.presentationFps >= 0 ? Math.round(stats.presentationFps * 100) / 100 : null,
+        resolutionFallbackReason: typeof stats.resolutionFallbackReason === "string"
+          ? stats.resolutionFallbackReason.slice(0, 256) : null,
         frameQueueDepth: typeof stats.outstandingFrames === "number"
           ? stats.outstandingFrames
           : next.diagnostics?.frameQueueDepth ?? null,

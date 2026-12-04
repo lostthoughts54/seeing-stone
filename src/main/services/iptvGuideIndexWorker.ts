@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SaxesParser } from "saxes";
 import { IptvProviderClient } from "./iptvProviderClient";
 import type { IptvSetup } from "../../shared/iptv";
+import { xmltvTime } from "./xmltvTime";
 
 // This index is private to a provider worker. No provider addresses leave it.
 const db = new DatabaseSync(":memory:");
@@ -11,14 +12,6 @@ CREATE INDEX channel_epg ON channels(epg);
 CREATE TABLE programmes (id INTEGER PRIMARY KEY, epg TEXT, title TEXT, description TEXT, start INTEGER, end INTEGER);
 CREATE INDEX programme_channel_time ON programmes(epg,start,end);
 CREATE VIRTUAL TABLE titles USING fts5(title, content='programmes', content_rowid='id', tokenize='unicode61 remove_diacritics 2');`);
-
-export function xmltvTime(value: string): number {
-  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*(Z|[+-]\d{4})?$/.exec(value.trim());
-  if (!m) return NaN;
-  const [, year, month, day, hour, minute, second = "00", zone = "Z"] = m;
-  const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}${zone === "Z" ? "Z" : `${zone.slice(0, 3)}:${zone.slice(3)}`}`;
-  return Date.parse(iso);
-}
 
 async function build() {
   const setup = workerData.setup as IptvSetup;

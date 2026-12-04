@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } = require("node:fs");
 const { join, relative, resolve } = require("node:path");
 const { app, BrowserWindow, ipcMain, screen } = require("electron");
 const { createServer } = require("node:http");
@@ -23,15 +23,30 @@ const resourcesRoot = resourcesArgument
   : null;
 const cpuReadback = process.argv.includes("--cpu-readback");
 const stress = process.argv.includes("--stress");
+const rtx1440 = process.argv.includes("--rtx-1440");
+const rtx = process.argv.includes("--rtx") || rtx1440;
 const startPaused = process.argv.includes("--start-paused");
 const httpSource = process.argv.includes("--http-source");
 const httpSubtitle = process.argv.includes("--http-subtitle");
+const resizeOutput = process.argv.includes("--resize-output");
+const fixtureArgument = process.argv.find((argument) => argument.startsWith("--fixture="));
+const fixturePath = fixtureArgument ? resolve(fixtureArgument.slice("--fixture=".length))
+  : resolve(root, "assets", "fixtures", "libmpv-h264-gate.mp4");
+const performanceArgument = process.argv.find((argument) => argument.startsWith("--performance-seconds="));
+const performanceSeconds = performanceArgument ? Number(performanceArgument.split("=")[1]) : 0;
+assert.ok(Number.isFinite(performanceSeconds) && performanceSeconds >= 0 && performanceSeconds <= 300);
+const require4kDisplay = process.argv.includes("--require-4k-display");
+let outputResizes = [];
+let performanceResult = null;
+let gpuDevices = [];
 const diagnosticLogPath = resolve(runDirectory, cpuReadback
   ? "libmpv-cpu-readback-smoke.ndjson"
   : "libmpv-shared-texture-smoke.ndjson");
 const codeRoot = resourcesRoot ? resolve(resourcesRoot, "app.asar", "dist") : resolve(root, "dist");
 const { LibMpvHost } = require(resolve(codeRoot, "main", "services", "libMpvHost.js"));
 const { ElectronLibMpvBridge } = require(resolve(codeRoot, "main", "services", "libMpvElectronBridge.js"));
+const { RtxVideoService } = require(resolve(codeRoot, "main", "services", "rtxVideo.js"));
+const rtxVideo = new RtxVideoService(profileDirectory);
 const { PlaybackProxy } = require(resolve(codeRoot, "main", "services", "playbackProxy.js"));
 const manifest = require(resourcesRoot
   ? resolve(resourcesRoot, "libmpv", "runtime-manifest.json")
@@ -53,10 +68,11 @@ function writeResult(result) {
     ...result,
     hiddenWindow: !stress,
     isolatedProfile: true,
-    fixture: "assets/fixtures/libmpv-h264-gate.mp4",
+    fixture: relative(root, fixturePath).split("\\").join("/"),
     fullscreenTested: stress,
     testDisplay: testDisplay ? { id: testDisplay.id, bounds: testDisplay.bounds } : null,
     artifactDirectory: relative(root, runDirectory).split("\\").join("/"),
+    gpuDevices,
   };
   writeFileSync(join(runDirectory, "result.json"), `${JSON.stringify(report, null, 2)}\n`);
   process.stdout.write(`${JSON.stringify(report)}\n`);
@@ -98,6 +114,13 @@ async function revealFixtureViewport() {
 }
 
 app.whenReady().then(async () => {
+  const gpuInfo = await app.getGPUInfo("basic");
+  gpuDevices = (gpuInfo.gpuDevice || []).map(device => ({ vendorId: device.vendorId, deviceId: device.deviceId,
+    active: device.active, name: device.deviceString }));
+  await rtxVideo.initialize();
+  ipcMain.handle("updates:get-state", () => ({ ok: true, data: { status: "idle" } }));
+  ipcMain.handle("playback:get-rtx-video-preference", () => ({ ok: true, data: rtxVideo.get() }));
+  ipcMain.handle("playback:set-rtx-video-preference", async (_event, input) => ({ ok: true, data: await rtxVideo.setMode(input.mode) }));
   if (stress) {
     testDisplay = screen.getAllDisplays().find(display => display.id !== screen.getPrimaryDisplay().id);
     assert.ok(testDisplay, "Fullscreen stress tests require a second monitor to avoid covering the active player.");
@@ -152,14 +175,16 @@ app.whenReady().then(async () => {
       logFilePath: diagnosticLogPath,
       unsupportedReason: null,
     },
+    rtx ? rtxVideo : undefined,
   );
   host = new LibMpvHost({ available: true, reason: null, clientApiVersion: manifest.libmpv.clientApiVersion, renderApi: "opengl-angle" }, bridge);
   await host.initialize();
   await window.loadFile(resolve(codeRoot, "renderer", "index.html"));
   await waitFor(() => discoveryRequests >= 1, 3000, "isolated renderer initialization");
   await revealFixtureViewport();
-  bridge.updateViewport({ width: 960, height: 540, visible: true, revision: 1, deviceScaleFactor: window.webContents.getZoomFactor() });
-  let location = resolve(root, "assets", "fixtures", "libmpv-h264-gate.mp4");
+  bridge.updateViewport({ width: rtx1440 ? 2560 : 960, height: rtx1440 ? 1440 : 540,
+    visible: true, revision: 1, deviceScaleFactor: window.webContents.getZoomFactor() });
+  let location = fixturePath;
   let subtitleLocation = null;
   if (httpSource || httpSubtitle) {
     const bytes = readFileSync(location);
@@ -192,7 +217,93 @@ app.whenReady().then(async () => {
     const subtitleTracks = await session.query("track-list");
     assert.ok(subtitleTracks.some(track => track.type === "sub" && track.external), "The native player did not load the prepared subtitle.");
   }
-  if (stress) bridge.producer.command(["set", "loop-file", "inf"]);
+  if (stress || rtx || resizeOutput || performanceSeconds) bridge.producer.command(["set", "loop-file", "inf"]);
+  if (resizeOutput) {
+    await session.command({ kind: "pause" });
+    const position = Number(await session.query("time-pos"));
+    const { libMpvOutputSize } = require(resolve(codeRoot, "main", "services", "libMpvOutputSize.js"));
+    const display = screen.getDisplayMatching(window.getBounds());
+    for (const [index, size] of [[1920, 1080], [2560, 1440], [3840, 2160], [960, 540]].entries()) {
+      const viewport = { width: size[0], height: size[1], visible: true, revision: index + 2, deviceScaleFactor: 1 };
+      const expected = libMpvOutputSize(viewport, { width: Math.round(display.bounds.width * display.scaleFactor),
+        height: Math.round(display.bounds.height * display.scaleFactor) }, cpuReadback);
+      bridge.updateViewport(viewport);
+      await waitFor(async () => {
+        const stats = await session.query("seeing-stone-frame-stats");
+        return stats.width === expected.width && stats.height === expected.height && !bridge.resizing;
+      }, 7500, `native output resize ${size.join("x")}`);
+      assert.equal(await session.query("pause"), true, "Resizing resumed paused playback.");
+      assert.ok(Math.abs(Number(await session.query("time-pos")) - position) < 0.1, "Resizing sought playback.");
+      outputResizes.push(expected);
+    }
+    await session.command({ kind: "play" });
+  }
+  if (performanceSeconds) {
+    const display = screen.getDisplayMatching(window.getBounds());
+    const physical = { width: Math.round(display.bounds.width * display.scaleFactor), height: Math.round(display.bounds.height * display.scaleFactor) };
+    if (require4kDisplay) assert.ok(physical.width >= 3840 && physical.height >= 2160, "A physical 4K display is required for certification.");
+    bridge.updateViewport({ width: physical.width, height: physical.height, deviceScaleFactor: 1, visible: true, revision: 100 });
+    await delay(2500);
+    const before = await session.query("seeing-stone-frame-stats");
+    const fps = Number(await session.query("container-fps"));
+    const droppedBefore = Number(await session.query("decoder-frame-drop-count")) || 0;
+    let maxAvSync = 0;
+    let avSyncViolationStarted = null;
+    let sustainedAvSync = false;
+    const started = performance.now();
+    while (performance.now() - started < performanceSeconds * 1000) {
+      const avSync = await session.query("avsync");
+      if (typeof avSync === "number") maxAvSync = Math.max(maxAvSync, Math.abs(avSync));
+      if (typeof avSync === "number" && Math.abs(avSync) > 0.08) {
+        avSyncViolationStarted ??= performance.now();
+        if (performance.now() - avSyncViolationStarted >= 1000) sustainedAvSync = true;
+      } else avSyncViolationStarted = null;
+      await delay(250);
+    }
+    const elapsed = (performance.now() - started) / 1000;
+    const after = await session.query("seeing-stone-frame-stats");
+    const presented = after.presentedFrames - before.presentedFrames;
+    const missedFraction = Math.max(0, 1 - presented / (fps * elapsed));
+    performanceResult = { seconds: elapsed, sourceFps: fps, presentedFrames: presented,
+      measuredFps: presented / elapsed, missedFraction, maxAvSyncSeconds: maxAvSync,
+      decoderDroppedFrames: (Number(await session.query("decoder-frame-drop-count")) || 0) - droppedBefore,
+      activeDecoder: await session.query("hwdec-current"), outputWidth: after.width, outputHeight: after.height,
+      physical4kDisplay: physical.width >= 3840 && physical.height >= 2160,
+      sustainedAvSync, passed: missedFraction < 0.01 && !sustainedAvSync };
+    writeFileSync(join(runDirectory, "performance.json"), JSON.stringify(performanceResult, null, 2));
+    assert.ok(performanceResult.passed, `Presentation performance gate failed: ${JSON.stringify(performanceResult)}`);
+  }
+  if (rtx) {
+    await waitFor(() => rtxVideo.get().status === "enabled", 7000, "NVIDIA RTX driver extension confirmation");
+    const input = await session.query("video-params");
+    const output = await session.query("video-out-params");
+    assert.ok(Math.abs(output.w - input.w * rtxVideo.get().scale) <= 2, "RTX filter must enlarge actual decoded frames.");
+    assert.ok(Math.abs(output.h - input.h * rtxVideo.get().scale) <= 2);
+    if (rtx1440) assert.ok(output.w > input.w && output.w <= 2560 && output.h <= 1440, "RTX exceeded the 1440p output area.");
+    await window.webContents.executeJavaScript(`document.getElementById("playerSettingsButton").click()`);
+    await waitFor(async () => (await window.webContents.executeJavaScript(`document.getElementById("playerRtxVideoStatus").textContent`)).includes("enabled"), 4000, "RTX settings status");
+    await window.webContents.executeJavaScript(`document.getElementById("playerRtxVideoSelect").scrollIntoView({ block: "center" })`);
+    const settingsLayout = await window.webContents.executeJavaScript(`(() => {
+      const control = document.getElementById("playerRtxVideoSelect");
+      const bounds = control.getBoundingClientRect();
+      return { visible: control.checkVisibility(), top: bounds.top, bottom: bounds.bottom, height: innerHeight,
+        menuClass: document.getElementById("playerSettingsMenu").className };
+    })()`);
+    assert.ok(settingsLayout.visible && settingsLayout.top >= 0 && settingsLayout.bottom <= settingsLayout.height,
+      JSON.stringify(settingsLayout));
+    window.webContents.invalidate();
+    await delay(200);
+    writeFileSync(join(runDirectory, "rtx-settings.png"), (await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript(`(() => {
+      const select = document.getElementById("playerRtxVideoSelect");
+      select.value = "off"; select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitFor(() => rtxVideo.get().mode === "off", 3000, "RTX Off setting through preload IPC");
+    assert.ok(!(await session.query("vf")).some(filter => filter.label === "seeing-stone-rtx"));
+    await rtxVideo.setMode("auto");
+    await waitFor(() => rtxVideo.get().status === "enabled", 7000, "RTX re-enable during playback");
+    await window.webContents.executeJavaScript(`document.getElementById("playerSettingsButton").click()`);
+  }
   const tracks = await session.query("track-list");
   assert.ok(Array.isArray(tracks) && tracks.some((track) => track?.type === "video"), "Production bridge did not expose a video track.");
   await session.command({ kind: "pause" });
@@ -271,7 +382,9 @@ app.whenReady().then(async () => {
   if (!stress) assert.equal(window.isVisible(), false, "The isolated smoke window became visible.");
   const frameStats = await session.query("seeing-stone-frame-stats");
   await session.stop();
-  const diagnosticEvents = readFileSync(diagnosticLogPath, "utf8")
+  assert.equal(bridge.sharedTextureSlots.pendingCount, 0, "Imported references remain after playback stopped.");
+  const rotated = existsSync(`${diagnosticLogPath}.1`);
+  const diagnosticEvents = ((rotated ? readFileSync(`${diagnosticLogPath}.1`, "utf8") : "") + readFileSync(diagnosticLogPath, "utf8"))
     .trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
   if (!cpuReadback) {
     const eventNames = diagnosticEvents.map((event) => event.event);
@@ -282,7 +395,8 @@ app.whenReady().then(async () => {
     assert.ok(eventNames.includes("texture-slot-reusable"), "No native texture slot reached the definitive reusable state.");
     const tracked = diagnosticEvents.filter(event => event.event === "texture-slot-tracked").length;
     const released = diagnosticEvents.filter(event => event.event === "texture-slot-reusable").length;
-    assert.equal(released, tracked, "Imported texture references leaked after playback stopped.");
+    if (!rotated) assert.equal(released, tracked, "Imported texture references leaked after playback stopped.");
+    else assert.ok(Math.abs(released - tracked) <= 3, "Rotated logs contain an unbounded texture-reference imbalance.");
     assert.ok(!eventNames.includes("texture-lifecycle-violation"), "A shared-texture lifecycle assertion failed.");
   }
   await shutdown();
@@ -295,6 +409,9 @@ app.whenReady().then(async () => {
     startPaused,
     httpSource,
     httpSubtitle,
+    rtx,
+    outputResizes,
+    performance: performanceResult,
     exactSeekSeconds: 0.25,
     rendererReload: true,
     resizeTested: true,
@@ -315,4 +432,4 @@ setTimeout(async () => {
   writeResult({ result: "failed", code: "SMOKE_TIMEOUT", message: "Integrated libmpv transport smoke timed out." });
   await shutdown();
   app.exit(1);
-}, stress ? 90_000 : 30_000).unref();
+}, performanceSeconds * 1000 + (stress ? 90_000 : 60_000)).unref();

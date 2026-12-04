@@ -1,7 +1,7 @@
 "use strict";
 
 const http = require("node:http");
-const { existsSync, statSync } = require("node:fs");
+const { createReadStream, existsSync, statSync } = require("node:fs");
 const { resolve } = require("node:path");
 const { spawn } = require("node:child_process");
 
@@ -105,6 +105,7 @@ function createLiveTvTestServer(options = {}) {
     if (!statSync(path).isFile()) throw new Error(`Missing Live TV fixture: ${path}`);
     return [channel.number, path];
   }));
+  const liveConnections = { active: 0, opened: 0, rejected: 0, peak: 0 };
   const server = http.createServer((request, response) => {
     const url = new URL(request.url || "/", publicBase);
     if (url.pathname === "/xmltv.php") {
@@ -130,8 +131,21 @@ function createLiveTvTestServer(options = {}) {
       }
       if (options.providerState?.failAction === action) { response.statusCode = 503; response.end("Synthetic refresh failure"); return; }
       const send = (value) => response.end(JSON.stringify(value));
-      if (action === "get_vod_info" || action === "get_series_info") { send({ info: { cover: `http://${request.headers.host}/fixture-poster.png` } }); return; }
+      if (action === "get_vod_info" && url.searchParams.get("vod_id") === "1") {
+        send({ info: { cover: `http://${request.headers.host}/fixture-poster.png` }, movie_data: { stream_id: 1, container_extension: "mp4" } }); return;
+      }
+      if (action === "get_series_info" && url.searchParams.get("series_id") === "1") {
+        send({ info: { cover: `http://${request.headers.host}/fixture-poster.png` }, seasons: [{ season_number: 2, name: "Season 2" }], episodes: {
+          1: [{ id: 1, episode_num: 1, title: "Fixture Pilot", container_extension: "mp4" }],
+          2: [{ id: 2, episode_num: 1, title: "Fixture Return", container_extension: "ts" }],
+        } }); return;
+      }
       if (action === "get_simple_data_table") {
+        const sportsEvent = options.providerState?.sportsEvent;
+        if (sportsEvent && url.searchParams.get("stream_id") === String(sportsEvent.channelId)) {
+          send({ epg_listings: [{ id: 1, title: Buffer.from("College Football").toString("base64"),
+            start_timestamp: String(sportsEvent.kickoff), stop_timestamp: String(sportsEvent.kickoff + 3 * 3600) }] }); return;
+        }
         const start = Math.floor(Date.now() / 1800000) * 1800;
         send({ epg_listings: Array.from({ length: 12 }, (_, index) => ({ id: index + 1, title: Buffer.from(index === 0 ? "日本語 · Current programme" : `Programme ${index + 1}`).toString("base64"), description: Buffer.from("Fixture schedule description.").toString("base64"), start_timestamp: String(start + index * 1800), stop_timestamp: String(start + (index + 1) * 1800) })) }); return;
       }
@@ -139,8 +153,15 @@ function createLiveTvTestServer(options = {}) {
       if (action === "get_live_streams") {
         const count = options.catalogueSize ?? channels.length;
         const names = ["日本語 ニュース", "Café français", "الأخبار", "Duplicate News", "Duplicate News"];
-        send(Array.from({ length: count }, (_, index) => ({ stream_id: index + 1, num: index + 101, name: names[index] ?? `Fixture Channel ${index + 1}`, category_id: index % 2 ? "2" : "1", epg_channel_id: channels[index % channels.length].id,
-          stream_icon: `${publicBase}/private/fixture-password/icon.png`, direct_source: `${publicBase}/private/fixture-password/stream` })));
+        const items = Array.from({ length: count }, (_, index) => ({ stream_id: index + 1, num: index + 101, name: names[index] ?? `Fixture Channel ${index + 1}`, category_id: index % 2 ? "2" : "1", epg_channel_id: channels[index % channels.length].id,
+          stream_icon: `${publicBase}/private/fixture-password/icon.png`, direct_source: `${publicBase}/private/fixture-password/stream` }));
+        if (options.providerState?.sportsEvent) {
+          items.push({ ...items.at(-1), stream_id: options.providerState.sportsEvent.channelId, name: "US | FOX Dothan FHD", epg_channel_id: "sports-fixture" });
+        }
+        for (const channel of options.providerState?.sportsAffiliates ?? []) {
+          items.push({ ...items.at(-1), ...channel });
+        }
+        send(items);
         return;
       }
       if (action === "get_vod_streams") { send([{ stream_id: 1, name: "Fixture Movie", category_id: "2", container_extension: "mp4" }]); return; }
@@ -162,6 +183,27 @@ function createLiveTvTestServer(options = {}) {
       response.end(guideXml());
       return;
     }
+    const vod = /^\/(movie|series)\/viewer\/fixture-password\/(1\.mp4|2\.ts)$/.exec(url.pathname);
+    if (vod && !(vod[1] === "movie" && vod[2] !== "1.mp4")) {
+      const movie = vod[2] === "1.mp4";
+      const file = movie ? resolve(fixtureRoot, "..", "libmpv-h264-gate.mp4") : sources.get("102");
+      const size = statSync(file).size;
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+      const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start >= size || end < start) {
+        response.writeHead(416, { "Content-Range": `bytes */${size}` }); response.end(); return;
+      }
+      response.writeHead(range ? 206 : 200, { "Content-Type": movie ? "video/mp4" : "video/mp2t",
+        "Accept-Ranges": "bytes", "Content-Length": end - start + 1,
+        ...(range ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}) });
+      if (request.method === "HEAD") { response.end(); return; }
+      const stream = createReadStream(file, { start, end });
+      response.once("close", () => stream.destroy());
+      stream.on("error", () => response.destroy());
+      stream.pipe(response);
+      return;
+    }
     const iptvMatch = /^\/live\/viewer\/fixture-password\/(\d+)\.ts$/.exec(url.pathname);
     const match = iptvMatch ? [iptvMatch[0], String(101 + (Number(iptvMatch[1]) - 1) % 3)] : /^\/channel\/(101|102|103)$/.exec(url.pathname);
     const sourcePath = match ? sources.get(match[1]) : null;
@@ -176,6 +218,11 @@ function createLiveTvTestServer(options = {}) {
       "Connection": "keep-alive",
       "Access-Control-Allow-Origin": "*",
     };
+    if (request.method !== "HEAD" && options.oneStream && liveConnections.active) {
+      liveConnections.rejected++;
+      response.writeHead(429).end("Only one live stream is allowed.");
+      return;
+    }
     response.writeHead(200, streamHeaders);
     // Jellyfin checks an M3U stream's MIME type with HEAD before opening it.
     // A HEAD response has no body, so finish it immediately instead of
@@ -184,6 +231,10 @@ function createLiveTvTestServer(options = {}) {
       response.end();
       return;
     }
+    liveConnections.active++;
+    liveConnections.opened++;
+    liveConnections.peak = Math.max(liveConnections.peak, liveConnections.active);
+    response.once("close", () => { liveConnections.active--; });
     // Replaying the same MPEG-TS bytes resets PTS/DTS on every loop. Jellyfin
     // can display that stream live, but a DVR recording then appears only as
     // the final loop and cannot be remuxed. FFmpeg's stream loop preserves the
@@ -215,6 +266,7 @@ function createLiveTvTestServer(options = {}) {
     port,
     bind,
     publicBase,
+    liveConnections,
     listen: () => new Promise((resolveListen, reject) => {
       server.once("error", reject);
       server.listen(port, bind, () => {

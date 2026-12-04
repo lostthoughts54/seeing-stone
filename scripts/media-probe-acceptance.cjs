@@ -13,7 +13,7 @@ async function main() {
   const manifestPath = process.argv[2]
     ? path.join(runtimeRoot, "runtime-manifest.json")
     : path.resolve(__dirname, "../libmpv-runtime.json");
-  const fixture = path.resolve(__dirname, "../.runtime/mpv-completion-movie.mp4");
+  const fixture = path.resolve(__dirname, "../assets/fixtures/libmpv-h264-gate.mp4");
   await Promise.all([fs.access(executable), fs.access(fixture), fs.access(manifestPath)]);
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
   const executableHash = createHash("sha256").update(await fs.readFile(executable)).digest("hex");

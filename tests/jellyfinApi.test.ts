@@ -550,6 +550,46 @@ describe("JellyfinApi main-side boundary", () => {
     expect(timerBody).not.toHaveProperty("ProviderUrl");
   });
 
+  it("records the airing program by channel and recognizes an existing recording", async () => {
+    const now = Date.now();
+    const start = new Date(now - 60_000).toISOString();
+    const end = new Date(now + 60_000).toISOString();
+    const timers: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      switch (url.pathname) {
+        case "/System/Info/Public":
+          return Response.json({ Id: "server-1", ServerName: "Server", Version: "10.11.11" });
+        case "/Users/AuthenticateByName":
+          return Response.json({ AccessToken: "token", User: { Id: "user-1", Name: "Viewer" } });
+        case "/LiveTv/Programs":
+          expect(url.searchParams.get("ChannelIds")).toBe("channel-1");
+          return Response.json({ Items: [
+            { Id: "other", ChannelId: "channel-2", Name: "Other channel", StartDate: start, EndDate: end },
+            { Id: "next", ChannelId: "channel-1", Name: "Next program", StartDate: end, EndDate: new Date(now + 120_000).toISOString() },
+            { Id: "current", ChannelId: "channel-1", Name: "Current program", StartDate: start, EndDate: end, TimerId: timers.length ? "timer-1" : undefined },
+          ] });
+        case "/LiveTv/Timers/Defaults":
+          expect(url.searchParams.get("ProgramId")).toBe("current");
+          return Response.json({ ChannelId: "channel-1", ServiceName: "Emby", StartDate: start, EndDate: end, PostPaddingSeconds: 20 });
+        case "/LiveTv/Timers":
+          expect(init?.method).toBe("POST");
+          timers.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 204 });
+        default: throw new Error(`Unexpected mock endpoint: ${url.pathname}`);
+      }
+    }));
+    const directory = await mkdtemp(join(tmpdir(), "seeing-stone-live-now-"));
+    const api = new JellyfinApi(identity, new SecureSessionStore(directory, protector), async () => undefined);
+    const connection = await api.connect("http://127.0.0.1:8096");
+    await api.login(connection.connectionId, "Viewer", "password", false);
+    await expect(api.recordCurrentLiveTvProgram("channel-1")).resolves.toEqual({
+      programId: "current", programName: "Current program", endUtc: end, alreadyScheduled: false,
+    });
+    await expect(api.recordCurrentLiveTvProgram("channel-1")).resolves.toMatchObject({ alreadyScheduled: true });
+    expect(timers).toEqual([expect.objectContaining({ ProgramId: "current", ChannelId: "channel-1", PostPaddingSeconds: 20 })]);
+  });
+
   it("uses Jellyfin's completed-recording timestamp when StartDate is absent", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));
@@ -679,6 +719,11 @@ describe("JellyfinApi main-side boundary", () => {
     await api.getLiveTvGuide(startUtc, endUtc);
     expect(programQuery?.get("MinStartDate")).toBe(startUtc);
     expect(programQuery?.get("MaxStartDate")).toBe(endUtc);
+    await api.getLiveTvChannelPrograms("channel-1", startUtc, endUtc);
+    expect(programQuery?.get("ChannelIds")).toBe("channel-1");
+    expect(programQuery?.get("MinEndDate")).toBe(startUtc);
+    expect(programQuery?.get("MaxStartDate")).toBe(endUtc);
+    expect(programQuery?.has("MinStartDate")).toBe(false);
   });
 
   it("serializes logout behind an in-flight login so logout remains authoritative", async () => {

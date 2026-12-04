@@ -5,6 +5,14 @@ import type { IptvCatalogueRecord } from "./persistenceTypes";
 import { AppError } from "./errors";
 
 const invalidFeed = () => new AppError("IPTV_INVALID_FEED", "The provider returned an invalid or unsupported catalogue.", 502);
+type XtreamSetup = Extract<IptvSetup, { kind: "xtream" }>;
+
+export interface XtreamSeason {
+  number: number;
+  name: string;
+  episodes: Array<{ id: string; number: number | null; name: string; extension: string }>;
+}
+
 export function iptvPublicFailure(error: unknown): string {
   if (error instanceof AppError) {
     if (error.code === "IPTV_INCOMPLETE_CATALOGUE") return "The provider returned categories but no entries after three attempts. Retry later; your previous catalogue is unchanged.";
@@ -46,7 +54,7 @@ export class IptvProviderClient {
     throw invalidFeed();
   }
 
-  private apiUrl(setup: Extract<IptvSetup, { kind: "xtream" }>, action?: string): string {
+  private apiUrl(setup: XtreamSetup, action?: string): string {
     const base = new URL(setup.address);
     base.pathname = base.pathname.replace(/\/(?:player_api|get|xmltv)\.php\/?$/i, "").replace(/\/$/, "") + "/player_api.php";
     base.searchParams.set("username", setup.username);
@@ -89,21 +97,69 @@ export class IptvProviderClient {
 
   liveAddress(setup: IptvSetup, channelId: string): string {
     if (setup.kind !== "xtream") throw new AppError("IPTV_PLAYBACK_UNAVAILABLE", "Playlist playback is not available yet.", 422);
-    if (!providerId(channelId)) throw invalidFeed();
+    return this.streamAddress(setup, "live", channelId, "ts");
+  }
+
+  streamAddress(setup: XtreamSetup, kind: "live" | "movie" | "series", id: string, extension: string): string {
+    if (!providerId(id) || !/^[a-z0-9]{1,10}$/u.test(extension)) throw invalidFeed();
     const url = new URL(this.apiUrl(setup));
     url.search = "";
-    url.pathname = url.pathname.replace(/player_api\.php$/, `live/${encodeURIComponent(setup.username)}/${encodeURIComponent(setup.password)}/${channelId}.ts`);
+    url.pathname = url.pathname.replace(/player_api\.php$/, `${kind}/${encodeURIComponent(setup.username)}/${encodeURIComponent(setup.password)}/${id}.${extension}`);
     return url.href;
   }
 
-  async poster(setup: IptvSetup, contentType: "movie" | "series", itemId: string, signal: AbortSignal): Promise<string | null> {
-    if (setup.kind !== "xtream" || !providerId(itemId)) return null;
+  private async itemInfo(setup: XtreamSetup, contentType: "movie" | "series", itemId: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+    if (!providerId(itemId)) throw invalidFeed();
     const url = new URL(this.apiUrl(setup, contentType === "movie" ? "get_vod_info" : "get_series_info"));
     url.searchParams.set(contentType === "movie" ? "vod_id" : "series_id", itemId);
     let text = "";
     for await (const chunk of responseText(await this.request(url.href, signal), 8 * 1024 * 1024)) text += chunk;
-    let data: Record<string, unknown>;
-    try { data = object(JSON.parse(text)); } catch { throw invalidFeed(); }
+    try { return object(JSON.parse(text)); } catch { throw invalidFeed(); }
+  }
+
+  async movieAddress(setup: XtreamSetup, itemId: string, signal: AbortSignal): Promise<string> {
+    const data = await this.itemInfo(setup, "movie", itemId, signal);
+    const extension = streamExtension(object(data.movie_data).container_extension ?? object(data.info).container_extension);
+    return this.streamAddress(setup, "movie", itemId, extension);
+  }
+
+  async seasons(setup: XtreamSetup, seriesId: string, signal: AbortSignal): Promise<XtreamSeason[]> {
+    const data = await this.itemInfo(setup, "series", seriesId, signal);
+    const names = new Map<number, string>();
+    if (Array.isArray(data.seasons)) {
+      for (const raw of data.seasons) {
+        const row = object(raw);
+        const number = ordinal(row.season_number);
+        if (number !== null) names.set(number, safeProviderText(row.name, setup, 256));
+      }
+    }
+    const seasons = new Map<number, XtreamSeason>();
+    const ids = new Set<string>();
+    for (const [group, entries] of Object.entries(data.episodes ?? {})) {
+      for (const raw of Array.isArray(entries) ? entries : [entries]) {
+        const row = object(raw);
+        const id = providerId(row.id ?? row.stream_id);
+        const season = ordinal(row.season ?? row.season_number) ?? (Array.isArray(entries) ? ordinal(group) : null);
+        if (!id || season === null || ids.has(id)) continue;
+        if (ids.size >= 10_000) throw invalidFeed();
+        ids.add(id);
+        const number = ordinal(row.episode_num ?? row.episode_number);
+        const name = safeProviderText(row.title ?? row.name, setup) || (number === null ? "Untitled episode" : `Episode ${number}`);
+        let entry = seasons.get(season);
+        if (!entry) {
+          entry = { number: season, name: names.get(season) || (season === 0 ? "Specials" : `Season ${season}`), episodes: [] };
+          seasons.set(season, entry);
+        }
+        entry.episodes.push({ id, number, name, extension: streamExtension(row.container_extension) });
+      }
+    }
+    for (const season of seasons.values()) season.episodes.sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity));
+    return [...seasons.values()].sort((a, b) => a.number - b.number);
+  }
+
+  async poster(setup: IptvSetup, contentType: "movie" | "series", itemId: string, signal: AbortSignal): Promise<string | null> {
+    if (setup.kind !== "xtream" || !providerId(itemId)) return null;
+    const data = await this.itemInfo(setup, contentType, itemId, signal);
     const info = object(data.info);
     const address = info.movie_image || info.cover || object(data.movie_data).stream_icon;
     if (typeof address !== "string" || !address.trim() || address.length > 8192) return null;
@@ -244,6 +300,22 @@ export class IptvProviderClient {
 
 function providerId(value: unknown): string | null { const id = String(value ?? ""); return /^\d{1,128}$/.test(id) ? id : null; }
 function object(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
+function streamExtension(value: unknown): string {
+  const extension = typeof value === "string" ? value.trim().toLowerCase().replace(/^\./u, "") : "";
+  return /^[a-z0-9]{1,10}$/u.test(extension) ? extension : "mp4";
+}
+
+function ordinal(value: unknown): number | null {
+  const text = typeof value === "number" || typeof value === "string" ? String(value).trim() : "";
+  return /^\d{1,4}$/u.test(text) ? Number(text) : null;
+}
+
+function safeProviderText(value: unknown, setup: XtreamSetup, maximum = 1024): string {
+  if (typeof value !== "string") return "";
+  let text = value.replace(/https?:\/\/[^\s<>"']+/giu, "[provider link]").replace(/<[^>]*>/gu, "").replace(/[\u0000-\u001f\u007f]/gu, " ");
+  for (const secret of [setup.username, setup.password]) if (secret) text = text.split(secret).join("[private]");
+  return text.trim().slice(0, maximum);
+}
 
 async function* responseText(response: Response, maximum = 256 * 1024 * 1024): AsyncGenerator<string> {
   if (!response.body) throw invalidFeed();

@@ -18,6 +18,7 @@ import type {
   JellyfinConnectionDiagnostics,
   LiveTvGuide,
   LiveTvProgram,
+  LiveTvCurrentRecording,
   LiveTvProgramSearch,
   LiveTvChannel,
   LiveTvRecording,
@@ -1402,7 +1403,21 @@ export class JellyfinApi {
     return sorted;
   }
 
-  private async getAllLiveTvPrograms(startUtc: string, endUtc: string): Promise<LiveTvProgram[]> {
+  async getLiveTvChannels(): Promise<LiveTvChannel[]> {
+    const revision = this.getAuthenticatedSocketContext().sessionRevision;
+    const channels = await this.getAllLiveTvChannels(false);
+    if (this.sessionRevision !== revision) throw new AppError("SESSION_CHANGED", "The Jellyfin session changed.", 409);
+    return channels;
+  }
+
+  async getLiveTvChannelPrograms(channelId: string, startUtc: string, endUtc: string): Promise<LiveTvProgram[]> {
+    const revision = this.getAuthenticatedSocketContext().sessionRevision;
+    const programs = await this.getAllLiveTvPrograms(startUtc, endUtc, channelId);
+    if (this.sessionRevision !== revision) throw new AppError("SESSION_CHANGED", "The Jellyfin session changed.", 409);
+    return programs.filter((program) => program.channelId === channelId);
+  }
+
+  private async getAllLiveTvPrograms(startUtc: string, endUtc: string, channelId?: string): Promise<LiveTvProgram[]> {
     const session = this.requireSession();
     const programs = new Map<string, LiveTvProgram>();
     const pageSize = 1000;
@@ -1412,7 +1427,7 @@ export class JellyfinApi {
     while (true) {
       const result = asRecord(await this.request("/LiveTv/Programs", {
         UserId: session.userId,
-        MinStartDate: startUtc,
+        ...(channelId ? { ChannelIds: channelId, MinEndDate: startUtc } : { MinStartDate: startUtc }),
         MaxStartDate: endUtc,
         StartIndex: String(startIndex),
         Limit: String(pageSize),
@@ -1535,7 +1550,11 @@ export class JellyfinApi {
 
   private mergeTimerOptions(base: JsonRecord, options: LiveTvScheduleOptions): JsonRecord {
     const body: JsonRecord = {};
-    const allowedDefaults = ["ProgramId", "ChannelId", "Name", "StartDate", "EndDate", "SeriesId", "IsMovie", "IsSeries"];
+    const allowedDefaults = [
+      "ProgramId", "ChannelId", "Name", "StartDate", "EndDate", "SeriesId", "IsMovie", "IsSeries",
+      "PrePaddingSeconds", "PostPaddingSeconds", "IsPrePaddingRequired", "IsPostPaddingRequired",
+      "RecordNewOnly", "RecordAnyChannel", "RecordAnyTime", "Days", "KeepUpTo", "KeepUntil",
+    ];
     for (const key of allowedDefaults) if (base[key] !== undefined) body[key] = base[key];
     // Jellyfin routes timer creation through the internal Live TV service named
     // by its own defaults. Keep that private routing value main-side, while
@@ -1554,9 +1573,19 @@ export class JellyfinApi {
 
   async createLiveTvRecording(programId: string, series: boolean, options: LiveTvScheduleOptions = {}): Promise<void> {
     const endpoint = series ? "/LiveTv/SeriesTimers" : "/LiveTv/Timers";
-    const defaults = asRecord(await this.request(`${endpoint}/Defaults`, { ProgramId: programId }));
+    const defaults = asRecord(await this.request("/LiveTv/Timers/Defaults", { ProgramId: programId }));
     const body = this.mergeTimerOptions({ ...defaults, ProgramId: programId }, options);
     await this.request(endpoint, {}, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  async recordCurrentLiveTvProgram(channelId: string): Promise<LiveTvCurrentRecording> {
+    const now = new Date().toISOString();
+    const programs = await this.getLiveTvChannelPrograms(channelId, now, now);
+    const receivedAt = Date.now();
+    const program = programs.find(({ startUtc, endUtc }) => Date.parse(startUtc) <= receivedAt && receivedAt < Date.parse(endUtc));
+    if (!program) throw new AppError("LIVE_TV_NO_CURRENT_PROGRAM", "The Jellyfin guide has no program airing on this channel.", 404);
+    if (!program.timerId) await this.createLiveTvRecording(program.id, false);
+    return { programId: program.id, programName: program.name, endUtc: program.endUtc, alreadyScheduled: Boolean(program.timerId) };
   }
 
   async updateLiveTvSchedule(id: string, series: boolean, options: LiveTvScheduleOptions): Promise<void> {
