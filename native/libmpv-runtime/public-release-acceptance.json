@@ -1,22 +1,21 @@
 {
   "schemaVersion": 1,
   "result": "waived",
-  "release": "0.7.5",
-  "packagedArtifactSha256": "4e0cf715f69a16ead8be0e8d44c670adf099107409d7b113f486157fdccd57ec",
-  "inventorySha256": "3354554bf56f7f89e3379c64c17da755fb7b9b7c9d5be5a74c30c43696979fe3",
-  "correspondingSourceSha256": "5af89ed26bb24d7183d9af26c262cd4ae4d9d2bfafb309a76a81ff1b9448f55f",
-  "waiverReason": "Owner-authorized publication for the two-viewer testing workflow previously recorded for 0.7.4. Automated client, plugin, interface, updater, source and package verification passed. A fresh clean-machine install/playback/uninstall test and installed two-computer source-switching trial are not claimed and remain follow-up checks.",
+  "release": "0.7.6",
+  "packagedArtifactSha256": "1100bbad6f016554ca95710f424f24b6a6cf4971b5d759601a037f9e66bd3cd9",
+  "inventorySha256": "24b77c96c31736514402cc4e0510fb52faf0952586c04640c679b86ad38ed1aa",
+  "correspondingSourceSha256": "24b3583a3891a985c8be04b4d04c34745d577ba11c2a013194e85195ec436283",
+  "waiverReason": "The owner directed publication of the unsigned 0.7.6 build after being told that a disposable clean Windows guest was unavailable. Fresh install, playback, and uninstall acceptance was deferred.",
   "authorizedBy": "release owner",
-  "authorization": "User instruction on 2026-10-21: Go ahead and update the plugin and get it pushed to fit so Kayla’s will update.",
-  "priorTestingPreference": "The previous release records the owner preference to publish and test afterward. This release continues that workflow; it does not mark the deferred checks as passed.",
-  "waivedAtUtc": "2026-10-21T08:40:04.359Z",
+  "authorization": "User response on 2026-12-04 to the release-specific approval request: finish the publishing",
+  "waivedAtUtc": "2026-12-04T22:13:57.130Z",
   "verification": {
-    "unitTests": 707,
-    "coreTests": 52,
-    "pluginChecks": 42,
+    "unitTests": 764,
+    "coreTests": 54,
+    "electronChecks": 28,
     "updaterScenarios": 10,
-    "interface": "passed",
-    "package": "verification-only passed; no installer executed",
-    "serverPlugin": "2.1.0.0 Active; watch-now capability verified"
+    "package": "verification-only passed",
+    "productionPlayback": "one-stream DVR and RTX passed",
+    "correspondingSource": "verified"
   }
 }
