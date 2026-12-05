@@ -12,15 +12,15 @@
 .iptv-header .eyebrow { margin: 0 0 3px; }
 .iptv-screen.show-providers .iptv-layout { display: grid; grid-template-columns: 235px minmax(0, 1fr); }
 .iptv-screen.show-providers .iptv-sidebar { display: block; }
-.iptv-screen button { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: #ffffff08; color: var(--text); cursor: pointer; font: inherit; font-size: 13px; }
-.iptv-screen button:hover:not(:disabled) { border-color: var(--accent); background: #a75cff18; }
-.iptv-screen button:disabled { opacity: .45; cursor: default; }
-.iptv-screen button.primary, .iptv-screen button[aria-pressed=true] { border-color: #a75cff99; background: #a75cff26; }
+:is(.iptv-screen, .iptv-recording-dialog) button { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: #ffffff08; color: var(--text); cursor: pointer; font: inherit; font-size: 13px; }
+:is(.iptv-screen, .iptv-recording-dialog) button:hover:not(:disabled) { border-color: var(--accent); background: #a75cff18; }
+:is(.iptv-screen, .iptv-recording-dialog) button:disabled { opacity: .45; cursor: default; }
+:is(.iptv-screen, .iptv-recording-dialog) button.primary, .iptv-screen button[aria-pressed=true] { border-color: #a75cff99; background: #a75cff26; }
 .iptv-sidebar > button, .iptv-sidebar [data-role=providers] button { width: 100%; text-align: left; margin-bottom: 8px; overflow-wrap: anywhere; }
-.iptv-screen label { display: grid; gap: 6px; margin: 12px 0; color: var(--muted); font-size: 12px; }
+:is(.iptv-screen, .iptv-recording-dialog) label { display: grid; gap: 6px; margin: 12px 0; color: var(--muted); font-size: 12px; }
 .iptv-screen [hidden] { display: none !important; }
-.iptv-screen input, .iptv-screen select { width: 100%; min-width: 0; padding: 11px; color: var(--text); background: #0a0a15; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 13px; }
-.iptv-screen input:focus, .iptv-screen select:focus, .iptv-screen button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(.iptv-screen, .iptv-recording-dialog) input, .iptv-screen select { width: 100%; min-width: 0; padding: 11px; color: var(--text); background: #0a0a15; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 13px; }
+:is(.iptv-screen, .iptv-recording-dialog) input:focus, .iptv-screen select:focus, :is(.iptv-screen, .iptv-recording-dialog) button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .iptv-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .iptv-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .iptv-provider-heading > div:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -80,6 +80,15 @@
 .iptv-programme-details h3 { margin: 0; }
 .iptv-programme-details p { font-size: 13px; }
 .iptv-programme-details button { margin-right: 8px; }
+.iptv-screen .iptv-guide-channel .iptv-schedule { flex-shrink: 0; margin: 0 4px; padding: 5px 6px; font-size: 11px; }
+.iptv-recording-dialog { width: min(540px, calc(100vw - 32px)); max-height: 80vh; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: #171024; color: var(--text); }
+.iptv-recording-dialog::backdrop { background: #070511b8; }
+.iptv-recordings-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.iptv-recordings-header h2 { margin: 0; }
+.iptv-recordings-list article { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.iptv-recordings-list h3 { margin: 0; font-size: 15px; }
+.iptv-recordings-list p { font-size: 13px; color: var(--muted); margin: 5px 0; }
+.iptv-recordings-list button { margin: 4px 8px 0 0; }
 @media (max-width: 850px) {
   .iptv-screen { padding: 18px; }
   .iptv-layout { gap: 16px; }

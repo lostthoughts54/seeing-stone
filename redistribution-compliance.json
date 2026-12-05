@@ -266,9 +266,9 @@
   "components": [
     {
       "id": "seeing-stone",
-      "owner": "Seeing Stone application 0.7.6",
+      "owner": "Seeing Stone application 0.7.7",
       "name": "Seeing Stone application",
-      "version": "0.7.6",
+      "version": "0.7.7",
       "license": "GPL-2.0-or-later",
       "obligation": "source-required",
       "noticeFiles": [
@@ -277,7 +277,7 @@
       "artifacts": [
         "Seeing Stone.exe"
       ],
-      "source": "application-source/ inside Seeing-Stone-0.7.6-corresponding-source.zip"
+      "source": "application-source/ inside Seeing-Stone-0.7.7-corresponding-source.zip"
     },
     {
       "id": "seeing-stone-bridge",

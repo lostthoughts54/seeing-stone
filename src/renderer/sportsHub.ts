@@ -3,6 +3,7 @@ import {
   SPORTS_SCHEDULE_MAX_BYTES, sportsGuideUrlSchema, sportsLocalDay, sportsRefreshIntervalSchema, type SportsCandidateInput, type SportsChannelMatch,
   type SportsChannelResults, type SportsEvent, type SportsMatchReason, type SportsScheduleRequest, type SportsScheduleSettings, type SportsScheduleState,
 } from "../shared/sports";
+import { iptvRecordingLocation, mountRecordingScheduleForm } from "./recordingScheduleForm";
 import "./sportsHub.css";
 
 const confidenceLabel = { "epg-confirmed": "EPG confirmed", likely: "Likely match", possible: "Possible match", conflicting: "Conflicting programming" };
@@ -22,6 +23,7 @@ const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "
 const channelPageSize = 25;
 
 interface SportsElements {
+  view: HTMLElement;
   file: HTMLInputElement;
   example: HTMLElement;
   status: HTMLElement;
@@ -86,8 +88,10 @@ export function mountSportsHub(ui: SportsElements, tune: (input: SportsCandidate
   let importing = false;
   let loading = false;
   let visibleChannels = channelPageSize;
+  let preparingRecording: SportsCandidateInput | undefined;
   const checking = new Set<string>();
   const guideErrors = new Map<string, string>();
+  const recordingForm = mountRecordingScheduleForm(ui.view, error => message(error, "The recording could not be scheduled."));
 
   ui.example.textContent = JSON.stringify({ events: [{
     id: "example", league: "ncaaf", away: "Alabama", home: "Georgia", startUtc: "2030-10-05T15:30:00-04:00",
@@ -261,14 +265,21 @@ export function mountSportsHub(ui: SportsElements, tune: (input: SportsCandidate
       play.dataset.sportsControl = `tune:${match.candidateId}`;
       play.setAttribute("aria-label", `Tune ${match.channelName} now`);
       play.addEventListener("click", () => { void tune(input, match); });
+      const preparing = preparingRecording?.candidateId === match.candidateId;
+      const record = button(preparing ? "Checking recording times…" : "Schedule recording");
+      record.dataset.sportsControl = `record:${match.candidateId}`;
+      record.setAttribute("aria-disabled", String(Boolean(preparingRecording)));
+      record.setAttribute("aria-label", `Schedule recording on ${match.channelName}`);
+      record.addEventListener("click", () => { void prepareRecording(input, event, match); });
       const busy = checking.has(match.candidateId);
       const check = button(busy ? "Checking guide…" : "Check guide");
       check.dataset.sportsControl = `check:${match.candidateId}`;
       check.setAttribute("aria-disabled", String(busy));
       check.addEventListener("click", () => { void verify(input); });
       if (focused === play.dataset.sportsControl) nextFocus = play;
+      if (focused === record.dataset.sportsControl) nextFocus = record;
       if (focused === check.dataset.sportsControl) nextFocus = check;
-      actions.append(play, check);
+      actions.append(play, record, check);
       li.append(title, badge, details, reason, guide, actions);
       list.append(li);
     }
@@ -297,9 +308,49 @@ export function mountSportsHub(ui: SportsElements, tune: (input: SportsCandidate
     nextFocus?.focus({ preventScroll: true });
   }
 
+  async function prepareRecording(input: SportsCandidateInput, event: SportsEvent, match: SportsChannelMatch): Promise<void> {
+    if (preparingRecording) return;
+    const request = revision;
+    const stillSelected = () => visible && request === revision;
+    preparingRecording = input;
+    renderChannels();
+    const plan = await window.sports.planRecording(input).then(result => preparingRecording === input ? result : null).catch(error => {
+      if (preparingRecording === input && stillSelected()) ui.status.textContent = message(error, "Recording times could not be loaded.");
+      return null;
+    }).finally(() => {
+      if (preparingRecording !== input) return;
+      preparingRecording = undefined;
+      if (stillSelected()) renderChannels();
+    });
+    if (!plan || !stillSelected()) return;
+    if (plan.alreadyScheduled) {
+      ui.status.textContent = "This programme is already scheduled in Jellyfin TV.";
+      return;
+    }
+    const iptv = plan.source === "iptv";
+    const timing = plan.guide === "estimate" ? "Times are estimated around kickoff. Adjust them for the game."
+      : plan.guide === "generic" ? `The guide lists “${plan.programmeTitle}”. The matchup is unverified.`
+        : iptv ? "" : `Guide listing “${plan.programmeTitle}”.`;
+    const destination = iptv ? iptvRecordingLocation : "Jellyfin will save the recording on the server.";
+    let outcome: Awaited<ReturnType<typeof window.sports.scheduleRecording>>;
+    recordingForm.show({
+      label: `${event.away} vs. ${event.home} · ${match.channelName}`,
+      detail: [timing, destination].filter(Boolean).join(" "),
+      editable: iptv, startUtc: plan.startUtc, endUtc: plan.endUtc,
+      save: async (times) => { outcome = await window.sports.scheduleRecording({ ...input, draftId: plan.draftId, ...(iptv ? { times } : {}) }); },
+      saved: () => {
+        if (!stillSelected()) return;
+        ui.status.textContent = outcome === "already-scheduled" ? "This programme is already scheduled in Jellyfin TV."
+          : iptv ? "Game recording scheduled. Manage it in IPTV → Recordings."
+            : "Game recording scheduled. Manage it in Jellyfin TV → Scheduled.";
+      },
+    });
+  }
+
   async function find(event: SportsEvent): Promise<void> {
     if (importing || (loading && event === selected)) return;
     const request = ++revision;
+    preparingRecording = undefined;
     if (selected?.id !== event.id) ui.channelFilter.value = "";
     visibleChannels = channelPageSize;
     selected = event;
@@ -420,6 +471,9 @@ export function mountSportsHub(ui: SportsElements, tune: (input: SportsCandidate
       if (visible) {
         void loadSchedule("cache", true);
         refreshTimer = window.setInterval(() => { if (schedule?.configured) void loadSchedule("auto"); }, 60_000);
+      } else {
+        recordingForm.close();
+        if (preparingRecording) { preparingRecording = undefined; renderChannels(); }
       }
     },
   };

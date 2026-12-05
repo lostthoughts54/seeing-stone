@@ -77,6 +77,21 @@ export const sportsImportSchema = z.object({ text: z.string().max(SPORTS_SCHEDUL
 export const sportsFindSchema = z.object({ eventId }).strict();
 export const sportsCandidateSchema = sportsFindSchema.extend({ candidateId: z.uuid() });
 export type SportsCandidateInput = z.infer<typeof sportsCandidateSchema>;
+export const sportsRecordingSchema = sportsCandidateSchema.extend({
+  draftId: z.uuid(),
+  times: z.object({ startUtc: z.iso.datetime(), endUtc: z.iso.datetime() }).strict().optional(),
+});
+export type SportsRecordingInput = z.infer<typeof sportsRecordingSchema>;
+
+export interface SportsRecordingPlan {
+  draftId: string;
+  source: "jellyfin" | "iptv";
+  startUtc: string;
+  endUtc: string;
+  programmeTitle: string | null;
+  guide: "matchup" | "generic" | "estimate";
+  alreadyScheduled: boolean;
+}
 
 export type SportsConfidence = "epg-confirmed" | "likely" | "possible" | "conflicting";
 export type SportsMatchReason = "guide-names-matchup" | "guide-generic-football" | "national-network"
@@ -108,6 +123,8 @@ export const SPORTS_IPC = {
   find: "sports:find-channels",
   verify: "sports:verify-channel",
   tune: "sports:tune-channel",
+  planRecording: "sports:plan-recording",
+  scheduleRecording: "sports:schedule-recording",
 } as const;
 
 export interface SportsBridge {
@@ -118,4 +135,6 @@ export interface SportsBridge {
   find(input: { eventId: string }): Promise<SportsChannelResults>;
   verify(input: SportsCandidateInput): Promise<SportsChannelMatch>;
   tune(input: SportsCandidateInput): Promise<PlaybackStartResult>;
+  planRecording(input: SportsCandidateInput): Promise<SportsRecordingPlan>;
+  scheduleRecording(input: SportsRecordingInput): Promise<"scheduled" | "already-scheduled">;
 }

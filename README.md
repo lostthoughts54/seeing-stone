@@ -5,7 +5,7 @@ A Windows-first Jellyfin desktop client.
 **[⬇ Download Seeing Stone for Windows](https://github.com/lostthoughts54/seeing-stone/releases/latest)**
 
 > Beta software. Windows 10/11 x64.
-Current application version: `0.7.5`.
+Current application version: `0.7.7`.
 
 Installed releases support **Settings > About / Updates**, quiet background
 downloads, and an explicit **Restart & Update** action. See [UPDATES.md](UPDATES.md)
@@ -85,6 +85,11 @@ Videos folder for a local MKV. Viewing and recording the same IPTV channel
 share one provider stream. Stop the recording before tuning to another IPTV
 channel.
 
+With Direct IPTV, choose **Schedule** next to a channel or **Record programme**
+in the guide. Manage scheduled jobs under **IPTV → Recordings**. Keep Seeing Stone
+running during the broadcast. If the stream drops or stalls for 30 seconds, the
+recorder retunes and saves the resumed video as a new MKV part in the same folder.
+
 ### Sports Hub
 
 Open **Sports** and expand **Schedule feed settings**. For free access without an account, copy the compressed **Sports** guide URL from [EPGTalk](https://epgtalk.com/), paste it in **EPGTalk Sports guide URL**, and select **Connect free guide**. Seeing Stone shows the named NFL and college games in the guide for today and the next two days in your time zone. It caches the guide locally and checks it at most twice a day. EPGTalk compiles listings from sources including ESPN and [TVmaze (CC BY-SA)](https://www.tvmaze.com/api).
@@ -92,6 +97,10 @@ Open **Sports** and expand **Schedule feed settings**. For free access without a
 You can also use a [free Big Balls Sports Data API key](https://bigballsdata.com/pricing) with **American Football** enabled. Paste the key and choose **Connect schedule feed** to use that schedule instead. The saved source and schedule cache use Windows-protected storage.
 
 Select a game to find and tune channels from Jellyfin Live TV or direct Xtream. The schedule supplies the game and, when available, the network. A generic guide listing such as **College Football** leaves the matchup unverified, and a regional network assignment may still need a specific guide listing. JSON import is available for a schedule you already have.
+
+Choose **Schedule recording** on a matching channel to record the game. Direct
+IPTV offers editable times and saves locally. Jellyfin uses the matching guide
+programme and records on the server.
 
 ### NVIDIA RTX video upscaling
 
@@ -169,7 +178,7 @@ Build the current unsigned Windows installer:
 pnpm package:windows
 ```
 
-The installer is written to `.runtime\release\Seeing-Stone-Setup-0.7.1-x64.exe`. It is currently an internal acceptance artifact; Windows may show a SmartScreen warning because no signing certificate is configured. See [WINDOWS_PACKAGING.md](WINDOWS_PACKAGING.md) before sharing it.
+The installer is written to `.runtime\release\Seeing-Stone-Setup-0.7.7-x64.exe`. Windows may show a SmartScreen warning for unsigned builds. See [WINDOWS_PACKAGING.md](WINDOWS_PACKAGING.md) for the release checks.
 
 Example server URLs:
 

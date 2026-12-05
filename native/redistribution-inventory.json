@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "applicationVersion": "0.7.6",
+  "applicationVersion": "0.7.7",
   "packageDirectory": ".runtime/release/win-unpacked",
   "generatedFrom": "production package plus redistribution-compliance.json",
   "artifacts": [
     {
       "packagePath": "Seeing Stone.exe",
-      "sha256": "3239a571b47e50cc40a9ae7577935d3189602d3e79029a558ab1267aafcc0e4b",
+      "sha256": "7b863de4f13ed3afbba4ee6515c7f3d80063713f459b793b91a6adba00250230",
       "bytes": 225526272,
       "componentIds": [
         "seeing-stone",

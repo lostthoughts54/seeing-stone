@@ -1,6 +1,6 @@
 import { app, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
-import { SPORTS_IPC, sportsCandidateSchema, sportsFeedWebsiteSchema, sportsFindSchema, sportsImportSchema, sportsScheduleRequestSchema, sportsScheduleSettingsSchema } from "../shared/sports";
+import { SPORTS_IPC, sportsCandidateSchema, sportsFeedWebsiteSchema, sportsFindSchema, sportsImportSchema, sportsRecordingSchema, sportsScheduleRequestSchema, sportsScheduleSettingsSchema } from "../shared/sports";
 import { SportsHubService } from "./services/sportsHub";
 import type { SportsScheduleService } from "./services/sportsSchedule";
 import {
@@ -86,8 +86,9 @@ import type { TrickplayService } from "./services/trickplay";
 import type { YouTubeRoomService } from "./services/youtubeRooms";
 import type { PlayerFeaturesService } from "./services/playerFeatures";
 import { featureIpc, featureInputSchema } from "../shared/playerFeatures";
-import { IPTV_IPC, iptvSetupSchema, iptvProviderInputSchema, iptvCatalogueSchema, iptvGroupsSchema, iptvPlaybackSchema, iptvScheduleSchema, iptvPosterSchema, iptvFavouriteSchema, iptvSeriesSchema } from "../shared/iptv";
+import { IPTV_IPC, iptvSetupSchema, iptvProviderInputSchema, iptvCatalogueSchema, iptvGroupsSchema, iptvPlaybackSchema, iptvScheduleSchema, iptvPosterSchema, iptvFavouriteSchema, iptvSeriesSchema, iptvRecordingScheduleSchema, iptvRecordingScheduleIdSchema } from "../shared/iptv";
 import type { IptvRecordingService } from "./services/iptvRecording";
+import type { IptvRecordingScheduleService } from "./services/iptvRecordingSchedule";
 import type { IptvService } from "./services/iptvService";
 import type { RtxVideoService } from "./services/rtxVideo";
 
@@ -189,6 +190,7 @@ export function registerIpcHandlers(
   rtxVideo?: RtxVideoService,
   sportsSchedule?: SportsScheduleService,
   iptvRecording?: IptvRecordingService,
+  iptvRecordingSchedule?: IptvRecordingScheduleService,
 ): void {
   const register = <T>(channel: string, handler: Handler<T>): void => {
     ipcMain.handle(channel, async (event, input) => {
@@ -220,6 +222,17 @@ export function registerIpcHandlers(
     emptySchema.strict().parse(input ?? {});
     return iptvRecording?.stop();
   });
+  const requireRecordingSchedule = (): IptvRecordingScheduleService => {
+    if (!iptvRecordingSchedule) throw new AppError("IPTV_RECORDING_UNAVAILABLE", "Scheduled IPTV recordings are unavailable.", 503);
+    return iptvRecordingSchedule;
+  };
+  register(IPTV_IPC.createRecordingSchedule, (input) => requireRecordingSchedule().create(iptvRecordingScheduleSchema.parse(input)));
+  register(IPTV_IPC.listRecordingSchedules, (input) => {
+    emptySchema.strict().parse(input ?? {});
+    return requireRecordingSchedule().list();
+  });
+  register(IPTV_IPC.cancelRecordingSchedule, (input) => requireRecordingSchedule().cancel(iptvRecordingScheduleIdSchema.parse(input).id));
+  register(IPTV_IPC.openRecordingFolder, (input) => requireRecordingSchedule().showFolder(iptvRecordingScheduleIdSchema.parse(input).id));
   register(IPTV_IPC.poster, (input) => requireIptv().poster(iptvPosterSchema.parse(input)));
   register(IPTV_IPC.series, (input) => requireIptv().series(iptvSeriesSchema.parse(input)));
   register(IPTV_IPC.favourite, (input) => requireIptv().favourite(iptvFavouriteSchema.parse(input)));
@@ -236,7 +249,7 @@ export function registerIpcHandlers(
   register(IPTV_IPC.catalogue, (input) => requireIptv().catalogue(iptvCatalogueSchema.parse(input)));
   register(IPTV_IPC.groups, (input) => { const value = iptvGroupsSchema.parse(input); return requireIptv().groups(value.providerId, value.contentType); });
 
-  const sports = iptv && playbackCommands ? new SportsHubService(api, iptv, playbackCommands) : null;
+  const sports = iptv && playbackCommands ? new SportsHubService(api, iptv, playbackCommands, iptvRecordingSchedule) : null;
   const requireSports = () => {
     if (!sports) throw new AppError("SPORTS_UNAVAILABLE", "Sports Hub is unavailable.", 503);
     return sports;
@@ -265,6 +278,8 @@ export function registerIpcHandlers(
   register(SPORTS_IPC.find, (input) => requireSports().find(sportsFindSchema.parse(input).eventId));
   register(SPORTS_IPC.verify, (input) => requireSports().verify(sportsCandidateSchema.parse(input)));
   register(SPORTS_IPC.tune, (input) => requireSports().tune(sportsCandidateSchema.parse(input)));
+  register(SPORTS_IPC.planRecording, (input) => requireSports().planRecording(sportsCandidateSchema.parse(input)));
+  register(SPORTS_IPC.scheduleRecording, (input) => requireSports().scheduleRecording(sportsRecordingSchema.parse(input)));
 
   register(featureIpc.command, (input) => {
     if (!playerFeatures) throw new AppError("FEATURES_UNAVAILABLE", "Player features are unavailable.", 503);

@@ -7,7 +7,7 @@ These tables are generated from pinned component provenance and the frozen insta
 
 | Category | Component | Version/revision | License | Redistribution status |
 | --- | --- | --- | --- | --- |
-| application | Seeing Stone | 0.7.6 | GPL-2.0-or-later | source-only |
+| application | Seeing Stone | 0.7.7 | GPL-2.0-or-later | source-only |
 | font | Inter | 4.1 | OFL-1.1 | source-and-binary |
 | font | Spectral | Google Fonts snapshot 8b0a1d0f5983 | OFL-1.1 | source-and-binary |
 | native | node-addon-api | 8.5.0 | MIT | source-and-binary |
@@ -24,7 +24,7 @@ The production native binary-to-source mapping, exact binary hashes, source-arch
 
 | Component | Version | License | Requirement | Source included |
 | --- | --- | --- | --- | --- |
-| Seeing Stone application | 0.7.6 | GPL-2.0-or-later | source-required | required corresponding source |
+| Seeing Stone application | 0.7.7 | GPL-2.0-or-later | source-required | required corresponding source |
 | Seeing Stone native libmpv bridge | 0.7.6 | GPL-2.0-or-later | source-required | required corresponding source |
 | mpv/libmpv | 0.41.0 | GPL-2.0-or-later | source-required | required corresponding source |
 | FFmpeg controlled runtime | 8.1.2 | LGPL-2.1-or-later | source-required | required corresponding source |

@@ -6,7 +6,7 @@
     "sourceBuild":  {
                         "configurationId":  "seeing-stone-libmpv-0.41.0-ffmpeg-8.1.2-v3-rtx",
                         "sourceLock":  "native/libmpv-runtime/source-lock.json",
-                        "sourceLockSha256":  "83d6533bf0e841c645a3f16a3ae2e81f2c93a68cf95dd0ba99fe716b6e060e36",
+                        "sourceLockSha256":  "dad90ccc6ef9f1c7d7fa68b63f891509d144e51455b615817815f96ee9f0fc47",
                         "mpv":  {
                                     "version":  "0.41.0",
                                     "commit":  "41f6a645068483470267271e1d09966ca3b9f413",
@@ -240,7 +240,7 @@
                                                    "packages":  "mingw-w64-ucrt-x86_64-binutils 2.46.1-2; mingw-w64-ucrt-x86_64-crt 14.0.0.r190.g96fb1bff7-1; mingw-w64-ucrt-x86_64-gcc 16.1.0-5; mingw-w64-ucrt-x86_64-headers 14.0.0.r190.g96fb1bff7-1; mingw-w64-ucrt-x86_64-cmake 4.4.0-1; mingw-w64-ucrt-x86_64-meson 1.11.2-1; mingw-w64-ucrt-x86_64-ninja 1.13.2-1; mingw-w64-ucrt-x86_64-pkgconf 1~3.0.3-1; mingw-w64-ucrt-x86_64-libass 0.17.5-1; mingw-w64-ucrt-x86_64-libplacebo 7.360.1-2; mingw-w64-ucrt-x86_64-angleproject 2.1.r25748.890b5d8f-3; mingw-w64-ucrt-x86_64-zlib 1.3.2-2",
                                                    "configurationId":  "seeing-stone-libmpv-0.41.0-ffmpeg-8.1.2-v3-rtx"
                                                },
-                                 "correspondingSource":  "Seeing-Stone-0.7.6-corresponding-source.zip"
+                                 "correspondingSource":  "Seeing-Stone-0.7.7-corresponding-source.zip"
                              }
                }
 }

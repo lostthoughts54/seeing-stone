@@ -2,19 +2,23 @@ import { randomUUID } from "node:crypto";
 import type { LiveTvChannel } from "../../shared/contracts";
 import {
   SPORTS_SCHEDULE_MAX_BYTES, sportsScheduleSchema, type SportsCandidateInput, type SportsChannelMatch,
-  type SportsChannelResults, type SportsEvent,
+  type SportsChannelResults, type SportsEvent, type SportsRecordingInput, type SportsRecordingPlan,
 } from "../../shared/sports";
+import { iptvRecordingScheduleSchema } from "../../shared/iptv";
 import { AppError } from "./errors";
+import type { IptvRecordingScheduleService } from "./iptvRecordingSchedule";
 import type { IptvService } from "./iptvService";
 import type { JellyfinApi } from "./jellyfinApi";
 import type { PlaybackCommandService } from "./playbackCommandService";
-import { compareSportsChannels, matchSportsChannel, sportsChannelQueries, sportsChannelRegion, sportsGuideWindow, type SportsGuideProgramme } from "./sportsMatcher";
+import { compareSportsChannels, matchSportsChannel, sportsChannelQueries, sportsChannelRegion, sportsGuideWindow, sportsRecordingProgramme, type SportsGuideProgramme } from "./sportsMatcher";
 
-type JellyfinSource = Pick<JellyfinApi, "getAuthenticatedSocketContext" | "getLiveTvChannels" | "getLiveTvChannelPrograms" | "getLiveTvProgramSearch">;
+type JellyfinSource = Pick<JellyfinApi, "getAuthenticatedSocketContext" | "getLiveTvChannels" | "getLiveTvChannelPrograms" | "getLiveTvProgramSearch" | "createLiveTvRecording">;
 type IptvSource = Pick<IptvService, "list" | "searchLiveCandidates" | "schedule" | "searchLoadedGuide">;
 type Playback = Pick<PlaybackCommandService, "startLive" | "startIptv">;
 type Target = { source: "jellyfin"; sessionRevision: number } | { source: "iptv"; providerId: string };
-type Candidate = { match: SportsChannelMatch; target: Target };
+type RecordingResult = "scheduled" | "already-scheduled";
+type RecordingDraft = { plan: SportsRecordingPlan; programId?: string; saving?: Promise<RecordingResult> };
+type Candidate = { match: SportsChannelMatch; target: Target; draft?: RecordingDraft };
 
 const maxResults = 600;
 
@@ -26,7 +30,12 @@ export class SportsHubService {
   private readonly checks = new Map<Candidate, Promise<SportsChannelMatch>>();
   private jellyfinChannels?: { revision: number; expires: number; result: Promise<LiveTvChannel[]> };
 
-  constructor(private readonly jellyfin: JellyfinSource, private readonly iptv: IptvSource, private readonly playback: Playback) {}
+  constructor(
+    private readonly jellyfin: JellyfinSource,
+    private readonly iptv: IptvSource,
+    private readonly playback: Playback,
+    private readonly recordings?: Pick<IptvRecordingScheduleService, "create">,
+  ) {}
 
   importSchedule(text: string): SportsEvent[] {
     const invalid = () => new AppError("INVALID_SPORTS_SCHEDULE", "Use the Sports Hub JSON format with unique event IDs and kickoff times with a UTC offset.", 422);
@@ -195,8 +204,7 @@ export class SportsHubService {
     let programmes: SportsGuideProgramme[];
     try {
       if (target.source === "jellyfin") {
-        const result = await this.jellyfin.getLiveTvChannelPrograms(match.channelId, startUtc, endUtc);
-        programmes = result.map(programme => ({ ...programme, title: programme.name, subtitle: programme.episodeTitle, description: programme.overview }));
+        programmes = await this.jellyfinGuide(event, match.channelId);
       } else {
         const result = await this.iptv.schedule(target.providerId, match.channelId);
         if (result.stale) return { ...fallback, guide: "stale" };
@@ -215,6 +223,81 @@ export class SportsHubService {
     const { target, match } = this.requireCandidate(input);
     if (target.source === "jellyfin") return this.playback.startLive(match.channelId, "local-user");
     return this.playback.startIptv({ providerId: target.providerId, contentType: "live", itemId: match.channelId });
+  }
+
+  private async jellyfinGuide(event: SportsEvent, channelId: string) {
+    const { startUtc, endUtc } = sportsGuideWindow(event);
+    const programmes = await this.jellyfin.getLiveTvChannelPrograms(channelId, startUtc, endUtc);
+    return programmes.map(programme => ({ ...programme, title: programme.name, subtitle: programme.episodeTitle, description: programme.overview }));
+  }
+
+  async planRecording(input: SportsCandidateInput): Promise<SportsRecordingPlan> {
+    const candidate = this.requireCandidate(input);
+    const event = this.requireEvent(input.eventId);
+    const { match, target } = candidate;
+    let draft: RecordingDraft;
+    if (target.source === "jellyfin") {
+      const programmes = await this.jellyfinGuide(event, match.channelId);
+      const listing = sportsRecordingProgramme(event, match.channelName, programmes);
+      if (!listing) throw new AppError("SPORTS_RECORDING_NO_PROGRAMME", "Jellyfin has no matching guide programme on this channel. Try another channel or check the Jellyfin TV guide.", 422);
+      const { programme, guide } = listing;
+      draft = { programId: programme.id, plan: {
+        draftId: randomUUID(), source: target.source, programmeTitle: programme.title, guide,
+        startUtc: programme.startUtc, endUtc: programme.endUtc, alreadyScheduled: Boolean(programme.timerId),
+      } };
+    } else {
+      const schedule = await this.iptv.schedule(target.providerId, match.channelId).catch(() => null);
+      const listing = schedule && !schedule.stale ? sportsRecordingProgramme(event, match.channelName, schedule.programmes) : null;
+      const kickoff = Date.parse(event.startUtc);
+      const start = listing ? Date.parse(listing.programme.startUtc) : kickoff - 10 * 60_000;
+      const end = listing ? Date.parse(listing.programme.endUtc) : kickoff + 4 * 60 * 60_000;
+      draft = { plan: {
+        draftId: randomUUID(), source: target.source, programmeTitle: listing?.programme.title ?? null, guide: listing?.guide ?? "estimate",
+        startUtc: new Date(Math.max(Date.now(), start)).toISOString(), endUtc: new Date(end).toISOString(), alreadyScheduled: false,
+      } };
+    }
+    if (this.requireCandidate(input) !== candidate) throw this.staleSelection();
+    if (Date.parse(draft.plan.endUtc) <= Date.now()) throw this.recordingEnded();
+    candidate.draft = draft;
+    return draft.plan;
+  }
+
+  scheduleRecording(input: SportsRecordingInput): Promise<RecordingResult> {
+    const candidate = this.requireCandidate(input);
+    const draft = candidate.draft;
+    if (!draft || draft.plan.draftId !== input.draftId) throw this.staleSelection();
+    if (draft.saving) return draft.saving;
+    const event = this.requireEvent(input.eventId);
+    draft.saving = this.saveRecording(input, event, candidate, draft).catch(error => { draft.saving = undefined; throw error; });
+    return draft.saving;
+  }
+
+  private async saveRecording(input: SportsRecordingInput, event: SportsEvent, candidate: Candidate, draft: RecordingDraft): Promise<RecordingResult> {
+    const { target, match } = candidate;
+    if (target.source === "iptv") {
+      if (!this.recordings) throw new AppError("IPTV_RECORDING_UNAVAILABLE", "Scheduled IPTV recordings are unavailable.", 503);
+      if (!input.times) throw new AppError("SPORTS_RECORDING_TIME", "Choose a start and end time for the recording.", 422);
+      await this.recordings.create(iptvRecordingScheduleSchema.parse({
+        providerId: target.providerId, channelId: match.channelId, title: `${event.away} vs. ${event.home}`, ...input.times,
+      }));
+      return "scheduled";
+    }
+    if (input.times) throw new AppError("SPORTS_RECORDING_TIME", "Jellyfin uses the programme's guide times.", 422);
+    const programmes = await this.jellyfinGuide(event, match.channelId);
+    if (this.requireCandidate(input) !== candidate || candidate.draft !== draft) throw this.staleSelection();
+    const listing = sportsRecordingProgramme(event, match.channelName, programmes);
+    if (!listing || listing.programme.id !== draft.programId || listing.programme.startUtc !== draft.plan.startUtc
+      || listing.programme.endUtc !== draft.plan.endUtc || listing.programme.title !== draft.plan.programmeTitle || listing.guide !== draft.plan.guide) {
+      throw new AppError("SPORTS_RECORDING_GUIDE_CHANGED", "The Jellyfin guide changed. Open Schedule recording again to review the programme.", 409);
+    }
+    if (Date.parse(listing.programme.endUtc) <= Date.now()) throw this.recordingEnded();
+    if (listing.programme.timerId) return "already-scheduled";
+    await this.jellyfin.createLiveTvRecording(listing.programme.id, false);
+    return "scheduled";
+  }
+
+  private recordingEnded(): AppError {
+    return new AppError("SPORTS_RECORDING_ENDED", "The recording window for this game has ended.", 422);
   }
 
   private session(): ReturnType<JellyfinSource["getAuthenticatedSocketContext"]> | null {

@@ -39,6 +39,10 @@ export const IPTV_IPC = {
   series: "iptv:series",
   startRecording: "iptv:recording-start",
   stopRecording: "iptv:recording-stop",
+  createRecordingSchedule: "iptv:recording-schedule-create",
+  listRecordingSchedules: "iptv:recording-schedule-list",
+  cancelRecordingSchedule: "iptv:recording-schedule-cancel",
+  openRecordingFolder: "iptv:recording-folder-open",
 } as const;
 export const IPTV_RECORDING_CHANGED = "iptv:recording-changed";
 export const iptvProviderInputSchema = z.object({ providerId: iptvProviderIdSchema }).strict();
@@ -56,6 +60,29 @@ export type IptvRecordingUpdate =
   | { fileName: string; outcome: "recording"; identity: IptvPlayableIdentity }
   | { fileName: string; outcome: "saved" | "interrupted" };
 
+export const iptvRecordingScheduleSchema = z.object({
+  providerId: iptvProviderIdSchema,
+  channelId: itemId,
+  title: z.string().trim().min(1).max(240).optional(),
+  startUtc: z.string().datetime(),
+  endUtc: z.string().datetime(),
+}).strict().refine(({ startUtc, endUtc }) => {
+  const duration = Date.parse(endUtc) - Date.parse(startUtc);
+  return duration > 0 && duration <= 24 * 60 * 60 * 1000;
+}, "Choose an end time after the start time, up to 24 hours later.");
+export const iptvRecordingScheduleIdSchema = z.object({ id: z.string().uuid() }).strict();
+export type IptvRecordingScheduleInput = z.infer<typeof iptvRecordingScheduleSchema>;
+export type IptvRecordingStatus = "scheduled" | "starting" | "recording" | "reconnecting" | "completed" | "partial" | "failed" | "missed" | "cancelled";
+export interface IptvRecordingSchedule {
+  id: string;
+  title: string;
+  channelName: string;
+  startUtc: string;
+  endUtc: string;
+  status: IptvRecordingStatus;
+  parts: number;
+}
+
 /** Direct IPTV operations exposed to the desktop renderer. */
 export interface IptvAccountBridge {
   favourite(input: z.input<typeof iptvFavouriteSchema>): Promise<void>;
@@ -72,6 +99,10 @@ export interface IptvAccountBridge {
   startRecording(input: import("./contracts").PlaybackIdInput): Promise<void>;
   stopRecording(): Promise<void>;
   onRecordingChanged(listener: (update: IptvRecordingUpdate) => void): () => void;
+  createRecordingSchedule(input: IptvRecordingScheduleInput): Promise<void>;
+  listRecordingSchedules(): Promise<IptvRecordingSchedule[]>;
+  cancelRecordingSchedule(input: { id: string }): Promise<void>;
+  openRecordingFolder(input: { id: string }): Promise<void>;
 }
 
 export const iptvIdentitySchema = z.object({

@@ -161,6 +161,12 @@ export class IptvService {
     };
   }
 
+  async recordingChannelName(providerId: string, channelId: string): Promise<string> {
+    const { item } = await this.cataloguedSource(providerId, "live", channelId, this.lifetime.signal);
+    if (isIptvProviderHeading(item.name)) throw new AppError("IPTV_CHANNEL_HEADING", "This is a provider section heading. Choose a station from the channel list.", 422);
+    return item.name;
+  }
+
   async resolveStream(identity: IptvPlayableIdentity, playbackSignal: AbortSignal): Promise<IptvStream> {
     const { providerId, contentType, itemId } = identity;
     const signal = AbortSignal.any([playbackSignal, this.lifetime.signal, AbortSignal.timeout(20000)]);

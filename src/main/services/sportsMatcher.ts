@@ -166,26 +166,15 @@ function matchupSides(text: string): string[] {
   return text.replace(footballPrefix, "").replace(/ (?:live|football)$/, "").split(/ (?:vs|versus|at) /);
 }
 
-type Evidence = Pick<SportsChannelMatch, "confidence" | "reason">;
-
-export function matchSportsChannel(
-  event: SportsEvent,
-  channel: string,
-  programmes: readonly SportsGuideProgramme[] = [],
-): Evidence | null {
-  if (isIptvProviderHeading(channel)) return null;
-  const identity = channelNetwork(channel);
-  const assignments = identity ? event.broadcasts.filter(assignment => networkId(assignment.network) === identity.id) : [];
-  if (!assignments.length && !programmes.length) return null;
-
+function guideEvidence<T extends SportsGuideProgramme>(event: SportsEvent, programmes: readonly T[]) {
   const kickoff = Date.parse(event.startUtc);
   const sport = event.league === "ncaaf" ? /^(?:college football|ncaa(?: college)? football|ncaaf)$/ : /^(?:nfl|nfl football)$/;
   const home = new Set([event.home, ...(event.homeAliases ?? [])].map(normalizeLiveTvSearchText));
   const away = new Set([event.away, ...(event.awayAliases ?? [])].map(normalizeLiveTvSearchText));
   const knownTeam = (name: string) => home.has(name) || away.has(name);
-  let confirmed = false;
+  const confirmed: T[] = [];
+  const generic: T[] = [];
   let conflict = false;
-  let generic = false;
   for (const programme of programmes) {
     const start = Date.parse(programme.startUtc);
     const end = Date.parse(programme.endUtc);
@@ -201,23 +190,49 @@ export function matchSportsChannel(
     ));
     const gameWindow = start >= kickoff - 30 * minute;
     if (namedMatch && gameWindow && !ancillary.test(`${title} ${subtitle}`)) {
-      confirmed = true;
+      confirmed.push(programme);
     } else if (ancillary.test(`${title} ${subtitle}`) || /\b(?:news|newscast)\b/.test(title)
       || (!namedMatch && pairs.some(sides => sides.every(side => knownTeam(side) || /^[a-z][a-z ]{1,40}$/.test(side))))) {
       conflict = true;
     } else if (isGeneric) {
-      generic = true;
+      generic.push(programme);
     }
   }
+  return { confirmed, generic, conflict };
+}
 
-  if (confirmed && !conflict) return { confidence: "epg-confirmed", reason: "guide-names-matchup" };
+export function sportsRecordingProgramme<T extends SportsGuideProgramme>(event: SportsEvent, channel: string, programmes: readonly T[]):
+  { programme: T; guide: "matchup" | "generic" } | null {
+  const { confirmed, generic, conflict } = guideEvidence(event, programmes);
+  if (confirmed.length === 1) return { programme: confirmed[0], guide: "matchup" };
+  if (confirmed.length || conflict || !matchSportsChannel(event, channel)) return null;
+  const earliest = Date.parse(event.startUtc) - 30 * minute;
+  const listings = generic.filter(programme => Date.parse(programme.startUtc) >= earliest);
+  return listings.length === 1 ? { programme: listings[0], guide: "generic" } : null;
+}
+
+type Evidence = Pick<SportsChannelMatch, "confidence" | "reason">;
+
+export function matchSportsChannel(
+  event: SportsEvent,
+  channel: string,
+  programmes: readonly SportsGuideProgramme[] = [],
+): Evidence | null {
+  if (isIptvProviderHeading(channel)) return null;
+  const identity = channelNetwork(channel);
+  const assignments = identity ? event.broadcasts.filter(assignment => networkId(assignment.network) === identity.id) : [];
+  if (!assignments.length && !programmes.length) return null;
+
+  const { confirmed, generic, conflict } = guideEvidence(event, programmes);
+  if (confirmed.length && !conflict) return { confidence: "epg-confirmed", reason: "guide-names-matchup" };
+
   if (!identity || !assignments.length) return null;
-  if (conflict && !confirmed) return { confidence: "conflicting", reason: "different-programme" };
-  if (confirmed && conflict) return { confidence: "possible", reason: "different-programme" };
+  if (conflict && !confirmed.length) return { confidence: "conflicting", reason: "different-programme" };
+  if (confirmed.length && conflict) return { confidence: "possible", reason: "different-programme" };
   if (identity.alternate) return { confidence: "possible", reason: "alternate-feed" };
   const national = assignments.every(assignment => assignment.coverage === "national");
   if (!national) return { confidence: "possible", reason: "uncertain-market" };
-  if (generic) return { confidence: "likely", reason: "guide-generic-football" };
+  if (generic.length) return { confidence: "likely", reason: "guide-generic-football" };
   return { confidence: "likely", reason: "national-network" };
 }
 

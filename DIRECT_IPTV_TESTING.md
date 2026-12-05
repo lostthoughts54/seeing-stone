@@ -19,6 +19,14 @@ starting in Windows Videos. The viewer and recorder share the provider stream,
 so pause, rewind and **Go Live** work while recording. Choose **Stop recording**
 to finish the file before tuning to a different IPTV channel.
 
+To test scheduled recording, choose **Schedule** on a channel, or **Record
+programme** in the guide. Set a recording window and confirm that **Recordings**
+shows the job. Keep the app running at the scheduled time. While recording, stop
+the test stream or pause delivery for at least 30 seconds, then restore it. Verify
+that the job reconnects and saves the earlier and resumed MKV parts under
+**Videos → Seeing Stone Recordings**. Sports Hub can schedule the same recorder
+from a matching channel on the game page.
+
 Use the provider selector to switch accounts and **Manage providers** to add,
 refresh or remove one. Switching to another page retains IPTV's selected provider,
 catalogue tab, filters, page and guide window. **Jellyfin TV** identifies the server's

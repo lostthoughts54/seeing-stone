@@ -341,6 +341,17 @@ describe("IPC authorization and allowlist", () => {
       .toMatchObject({ ok: false, error: { code: "SPORTS_SELECTION_CHANGED" } });
   });
 
+  it("restricts sports recording to an authorized candidate and a recording preview", async () => {
+    const { handlers, validEvent } = createHarness({ sportsAvailable: true });
+    const candidate = { eventId: "test-game", candidateId: "135fc841-d162-4582-8ee7-9b5eefd8fb2e" };
+    const draft = { ...candidate, draftId: "9443edfc-747b-46b5-8d54-93dd3601573a" };
+    const plan = handlers.get(SPORTS_IPC.planRecording)!;
+    const schedule = handlers.get(SPORTS_IPC.scheduleRecording)!;
+    await expect(plan({ ...validEvent, senderFrame: {} }, candidate)).resolves.toMatchObject({ ok: false, error: { code: "UNAUTHORIZED_IPC" } });
+    await expect(schedule(validEvent, { ...draft, programId: "programme" })).resolves.toMatchObject({ ok: false, error: { code: "INVALID_INPUT" } });
+    await expect(schedule(validEvent, draft)).resolves.toMatchObject({ ok: false, error: { code: "SPORTS_SELECTION_CHANGED" } });
+  });
+
   it("allows the production main frame and rejects extra privileged fields before service invocation", async () => {
     const { handlers, validEvent, login, getSafeSession } = createHarness();
     await expect(handlers.get(IPC.sessionGetState)?.(validEvent)).resolves.toEqual({

@@ -59,6 +59,48 @@ describe("IPTV ownership and protected transport", () => {
     session.stop(reopened.playbackId);
     expect(stream.has("root")).toBe(false);
   });
+  it("reserves a scheduled tune without active playback, then shares it when the viewer joins", async () => {
+    const stream = new IptvStream("https://provider.test/live.ts");
+    const resolveStream = vi.fn(async () => stream);
+    const session = new PlaybackSessionService({} as never, undefined, undefined, undefined, undefined, { resolveStream });
+    const freeTuner = vi.fn(async () => undefined);
+    const recording = session.tuneIptvRecording(identity, new AbortController().signal, freeTuner);
+    await expect(session.start("another", "start-over", { iptvIdentity: { ...identity, itemId: "456" } }))
+      .rejects.toMatchObject({ code: "IPTV_RECORDING_ACTIVE" });
+    const watched = await session.start("same", "start-over", { iptvIdentity: identity });
+    expect((await recording).stream).toBe(watched.iptvStream);
+    expect(freeTuner).toHaveBeenCalledTimes(1);
+    expect(resolveStream).toHaveBeenCalledTimes(1);
+    (await recording).release();
+    expect(stream.has("root")).toBe(true);
+    session.stop(watched.playbackId);
+    expect(stream.has("root")).toBe(false);
+  });
+  it("replaces a stalled live relay without opening two upstream streams", async () => {
+    let opened = 0;
+    let active = 0;
+    const fetcher = vi.fn(async () => {
+      active++;
+      expect(active).toBe(1);
+      const byte = ++opened;
+      return new Response(new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(Uint8Array.of(byte)),
+        cancel: () => { active--; },
+      }), { headers: { "Content-Type": "video/mp2t" } });
+    });
+    const stream = new IptvStream("https://provider.test/live.ts", fetcher as typeof fetch, true);
+    const { signal } = new AbortController();
+    try {
+      const first = (await stream.fetch("root", signal, undefined, true)).body!.getReader();
+      expect(await first.read()).toMatchObject({ value: Uint8Array.of(1) });
+      const stalled = first.read();
+      stream.refreshLive();
+      expect(await stalled).toMatchObject({ done: true });
+      const reopened = (await stream.fetch("root", signal, undefined, true)).body!.getReader();
+      expect(await reopened.read()).toMatchObject({ value: Uint8Array.of(2) });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { stream.close(); }
+  });
   it("shares one MPEG-TS response and keeps recording when the viewer disconnects", async () => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>;
     const fetcher = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
@@ -126,6 +168,26 @@ describe("IPTV ownership and protected transport", () => {
       expect(segments).toEqual(["segment", "segment", "segment", "segment"]);
       expect(fetcher).toHaveBeenCalledTimes(3);
       expect(peak).toBe(1);
+    } finally { stream.close(); }
+  });
+  it("reloads HLS playlists and segments on a retune even when the provider reuses their URLs", async () => {
+    let segment = 0;
+    const fetcher = vi.fn(async (input: URL | RequestInfo) => new URL(String(input)).pathname.endsWith(".m3u8")
+      ? new Response("#EXTM3U\n#EXTINF:4,\nsegment.ts\n", { headers: { "Content-Type": "application/vnd.apple.mpegurl" } })
+      : new Response(String(++segment)));
+    const stream = new IptvStream("https://provider.test/live.m3u8", fetcher as typeof fetch, true);
+    const { signal } = new AbortController();
+    const readSegment = async () => {
+      const playlist = await (await stream.fetch("root", signal)).text();
+      const path = playlist.trim().split("\n").at(-1)!;
+      return (await stream.fetch(path, signal)).text();
+    };
+    try {
+      expect(await readSegment()).toBe("1");
+      expect(await readSegment()).toBe("1");
+      stream.refreshLive();
+      expect(await readSegment()).toBe("2");
+      expect(fetcher).toHaveBeenCalledTimes(4);
     } finally { stream.close(); }
   });
   it("rewrites nested HLS, keys and maps into opaque loopback capabilities", async () => {

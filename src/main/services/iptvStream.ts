@@ -38,6 +38,7 @@ export class IptvStream {
   private hlsTail: Promise<void> = Promise.resolve();
   private liveRoot?: Promise<IptvLiveRelay | null>;
   private relay?: IptvLiveRelay;
+  private liveConnection = new AbortController();
   private owners = 1;
   private ownerClosed = false;
 
@@ -62,10 +63,23 @@ export class IptvStream {
 
   private release(): void {
     if (--this.owners > 0) return;
-    this.relay?.close();
     this.lifetime.abort();
+    this.resetLiveConnection();
     this.resources.clear();
     this.paths.clear();
+  }
+
+  refreshLive(): void {
+    if (this.live && this.owners) this.resetLiveConnection();
+  }
+
+  private resetLiveConnection(): void {
+    this.relay?.close();
+    this.liveConnection.abort();
+    this.liveConnection = new AbortController();
+    this.relay = undefined;
+    this.liveRoot = undefined;
+    this.hlsPending.clear();
     this.hlsCache.clear();
     this.hlsCacheBytes = 0;
   }
@@ -74,17 +88,22 @@ export class IptvStream {
 
   async fetch(path: string, signal: AbortSignal, range?: string, recording = false, head = false): Promise<Response> {
     if (!this.has(path)) return new Response(null, { status: 404 });
-    const combined = AbortSignal.any([signal, this.lifetime.signal]);
+    const connection = AbortSignal.any([this.lifetime.signal, this.liveConnection.signal]);
+    const combined = AbortSignal.any([signal, connection]);
     if (!this.live) return this.fetchUpstream(path, combined, range);
     try {
       if (path === "root") {
-        const relay = await (this.liveRoot ??= this.openLiveRoot());
+        const root = this.liveRoot ??= this.openLiveRoot(connection);
+        const relay = await root.catch((error: unknown) => {
+          if (this.liveRoot === root) this.liveRoot = undefined;
+          throw error;
+        });
         combined.throwIfAborted();
         if (relay) {
           return new Response(head ? null : relay.subscribe(combined, recording), { headers: { "Content-Type": relay.contentType } });
         }
       }
-      const resource = await this.getHlsResource(path, path === "root" ? undefined : range);
+      const resource = await this.getHlsResource(connection, path, path === "root" ? undefined : range);
       combined.throwIfAborted();
       return new Response(head ? null : resource.body, { headers: resource.headers, status: resource.status });
     } catch {
@@ -92,25 +111,27 @@ export class IptvStream {
     }
   }
 
-  private async openLiveRoot(): Promise<IptvLiveRelay | null> {
+  private async openLiveRoot(connection: AbortSignal): Promise<IptvLiveRelay | null> {
     const timeout = new AbortController();
     const deadline = setTimeout(() => timeout.abort(), 25_000);
     try {
-      const response = await this.fetchUpstream("root", AbortSignal.any([this.lifetime.signal, timeout.signal]));
+      const signal = AbortSignal.any([connection, timeout.signal]);
+      const response = await this.fetchUpstream("root", signal);
+      if (signal.aborted) {
+        await response.body?.cancel().catch(() => undefined);
+        signal.throwIfAborted();
+      }
       if (HLS_MANIFEST.test(response.headers.get("content-type") ?? "")) {
-        await this.cacheHlsResource("root", response, this.lifetime.signal);
+        await this.cacheHlsResource("root", response, signal);
         return null;
       }
-      if (!response.body || this.lifetime.signal.aborted) throw new Error("No live stream.");
+      if (!response.body) throw new Error("No live stream.");
       this.relay = new IptvLiveRelay(response);
       return this.relay;
-    } catch (error) {
-      this.liveRoot = undefined;
-      throw error;
     } finally { clearTimeout(deadline); }
   }
 
-  private getHlsResource(path: string, range?: string): Promise<HlsResource> {
+  private getHlsResource(connection: AbortSignal, path: string, range?: string): Promise<HlsResource> {
     const key = range ? `${path}:${range}` : path;
     const cached = this.hlsCache.get(key);
     if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached);
@@ -119,10 +140,10 @@ export class IptvStream {
     // HLS still has one provider session. Share playlist and segment replies,
     // and finish each upstream request before starting the next one.
     const download = this.hlsTail.then(async () => {
-      const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(25_000)]);
+      const signal = AbortSignal.any([connection, AbortSignal.timeout(25_000)]);
       signal.throwIfAborted();
       return this.cacheHlsResource(key, await this.fetchUpstream(path, signal, range), signal);
-    }).finally(() => this.hlsPending.delete(key));
+    }).finally(() => { if (this.hlsPending.get(key) === download) this.hlsPending.delete(key); });
     this.hlsPending.set(key, download);
     this.hlsTail = download.then(() => undefined, () => undefined);
     return download;
@@ -171,6 +192,7 @@ export class IptvStream {
         if (HLS_MANIFEST.test(response.headers.get("content-type") ?? "") || /\.m3u8$/i.test(url.pathname)) {
           if (!response.body) throw new Error();
           const text = (await readBounded(response.body, 2 * 1024 * 1024)).toString("utf8");
+          combined.throwIfAborted();
           if (!text.trimStart().startsWith("#EXTM3U") || text.includes("{$")) throw new Error();
           const capability = (value: string) => {
             const upstream = new URL(value, url);

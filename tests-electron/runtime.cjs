@@ -871,8 +871,8 @@ async function runElectronChild() {
       };
       assert.deepEqual(bridge.topKeys, Object.keys(expectedNestedKeys).sort());
       assert.deepEqual(bridge.nestedKeys, expectedNestedKeys);
-      assert.deepEqual(bridge.iptvKeys, ["catalogue", "favourite", "groups", "list", "onRecordingChanged", "play", "poster", "refresh", "remove", "schedule", "series", "setup", "startRecording", "stopRecording"]);
-      assert.deepEqual(bridge.sportsKeys, ["find", "getSchedule", "importSchedule", "openFeedWebsite", "tune", "updateSettings", "verify"]);
+      assert.deepEqual(bridge.iptvKeys, ["cancelRecordingSchedule", "catalogue", "createRecordingSchedule", "favourite", "groups", "list", "listRecordingSchedules", "onRecordingChanged", "openRecordingFolder", "play", "poster", "refresh", "remove", "schedule", "series", "setup", "startRecording", "stopRecording"]);
+      assert.deepEqual(bridge.sportsKeys, ["find", "getSchedule", "importSchedule", "openFeedWebsite", "planRecording", "scheduleRecording", "tune", "updateSettings", "verify"]);
       assert.equal(bridge.topFrozen, true);
       assert.ok(Object.values(bridge.nestedFrozen).every(Boolean));
       assert.equal(bridge.unexpectedTop, false);

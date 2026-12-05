@@ -338,6 +338,10 @@ const iptvBridge: IptvAccountBridge = {
   catalogue: (input) => invoke(IPTV_IPC.catalogue, input), groups: (input) => invoke(IPTV_IPC.groups, input),
   startRecording: (input) => invoke(IPTV_IPC.startRecording, input),
   stopRecording: () => invoke(IPTV_IPC.stopRecording),
+  createRecordingSchedule: (input) => invoke(IPTV_IPC.createRecordingSchedule, input),
+  listRecordingSchedules: () => invoke(IPTV_IPC.listRecordingSchedules),
+  cancelRecordingSchedule: (input) => invoke(IPTV_IPC.cancelRecordingSchedule, input),
+  openRecordingFolder: (input) => invoke(IPTV_IPC.openRecordingFolder, input),
   onRecordingChanged: (listener) => {
     const receive = (_event: unknown, update: IptvRecordingUpdate) => listener(update);
     ipcRenderer.on(IPTV_RECORDING_CHANGED, receive);
@@ -354,6 +358,8 @@ const sportsBridge: SportsBridge = {
   find: (input) => invoke(SPORTS_IPC.find, input),
   verify: (input) => invoke(SPORTS_IPC.verify, input),
   tune: (input) => invoke(SPORTS_IPC.tune, input),
+  planRecording: (input) => invoke(SPORTS_IPC.planRecording, input),
+  scheduleRecording: (input) => invoke(SPORTS_IPC.scheduleRecording, input),
 };
 contextBridge.exposeInMainWorld("sports", Object.freeze(sportsBridge));
 

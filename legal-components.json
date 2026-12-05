@@ -4,10 +4,10 @@
     {
       "category": "application",
       "name": "Seeing Stone",
-      "version": "0.7.6",
+      "version": "0.7.7",
       "license": "GPL-2.0-or-later",
       "projectUrl": null,
-      "sourceRevision": "0.7.6 source snapshot in corresponding-source archive",
+      "sourceRevision": "0.7.7 source snapshot in corresponding-source archive",
       "redistributionStatus": "source-only",
       "artifacts": [
         {
@@ -36,15 +36,15 @@
         },
         {
           "path": "native/libmpv-runtime/source-lock.json",
-          "sha256": "83d6533bf0e841c645a3f16a3ae2e81f2c93a68cf95dd0ba99fe716b6e060e36"
+          "sha256": "dad90ccc6ef9f1c7d7fa68b63f891509d144e51455b615817815f96ee9f0fc47"
         },
         {
           "path": "native/libmpv-runtime/build-result.json",
-          "sha256": "daa21dd4df1c11bda2984a89fb1002f014fb5e86b14d35cce644ba451162d579"
+          "sha256": "1d44520161256c726784d19511763ad837ba677162f77afdfa191883675033d4"
         },
         {
           "path": "libmpv-runtime.json",
-          "sha256": "979dac8c6e26b591ffe6ef1e0564c3befd0f457e81711cce64b4c2c81307880b"
+          "sha256": "bbc720fa15099f14c6309f4a228e16d536c49795bda4081e5925e47692636a5b"
         },
         {
           "path": "native/libmpv-runtime/render-context-gate-result.json",

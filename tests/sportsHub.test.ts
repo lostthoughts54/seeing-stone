@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import type { LiveTvChannel, PlaybackStartResult } from "../src/shared/contracts";
-import type { IptvAccountTestStatus, IptvCatalogueItem } from "../src/shared/iptv";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LiveTvChannel, LiveTvProgram, PlaybackStartResult } from "../src/shared/contracts";
+import type { IptvAccountTestStatus, IptvCatalogueItem, IptvRecordingScheduleInput } from "../src/shared/iptv";
 import type { SportsEvent } from "../src/shared/sports";
 import { SportsHubService } from "../src/main/services/sportsHub";
 import { matchSportsChannel, sportsChannelRegion } from "../src/main/services/sportsMatcher";
@@ -79,6 +79,11 @@ const channel: IptvCatalogueItem = {
 const jellyfinChannel: LiveTvChannel = {
   id: "station", name: "FOX Atlanta", number: "5", imageTag: null, isFavorite: false, currentProgramId: null, categories: [],
 };
+const jellyfinListing: LiveTvProgram = {
+  id: "game-programme", channelId: jellyfinChannel.id, name: "College Football", overview: "", genres: [], startUtc, endUtc,
+  episodeTitle: null, seasonNumber: null, episodeNumber: null, isLive: true, isSeries: false, isMovie: false, isNews: false,
+  isKids: false, isSports: true, timerId: null, seriesTimerId: null,
+};
 
 function setup() {
   let sessionRevision: number | undefined;
@@ -89,7 +94,8 @@ function setup() {
         serverVersion: "10.11.0", authorizationHeader: "secret", deviceId: "device", sessionRevision, signal: new AbortController().signal };
     },
     getLiveTvChannels: vi.fn(async () => [jellyfinChannel]),
-    getLiveTvChannelPrograms: vi.fn(async () => []),
+    getLiveTvChannelPrograms: vi.fn(async (): Promise<LiveTvProgram[]> => []),
+    createLiveTvRecording: vi.fn(async (_programId: string, _series: boolean) => undefined),
     getLiveTvProgramSearch: vi.fn(async (): Promise<import("../src/shared/contracts").LiveTvProgramSearch> => ({
       channels: [], programs: [], horizonStartUtc: startUtc, horizonEndUtc: endUtc, truncated: false,
     })),
@@ -104,8 +110,9 @@ function setup() {
     startLive: vi.fn().mockResolvedValue({ playbackId: "jellyfin-play" } as PlaybackStartResult),
     startIptv: vi.fn().mockResolvedValue({ playbackId: "iptv-play" } as PlaybackStartResult),
   };
-  const hub = new SportsHubService(jellyfin, iptv, playback);
-  return { hub, jellyfin, iptv, playback, setSession: (value: number | undefined) => { sessionRevision = value; } };
+  const recordings = { create: vi.fn(async (_input: IptvRecordingScheduleInput) => undefined) };
+  const hub = new SportsHubService(jellyfin, iptv, playback, recordings);
+  return { hub, jellyfin, iptv, playback, recordings, setSession: (value: number | undefined) => { sessionRevision = value; } };
 }
 
 describe("Sports Hub schedule-to-tune flow", () => {
@@ -178,5 +185,79 @@ describe("Sports Hub schedule-to-tune flow", () => {
     expect(channels).toMatchObject([{ channelName: "College Event 07", confidence: "epg-confirmed", guide: "available" }]);
     hub.setAutomaticEvents([{ ...upcoming, startUtc: endUtc }]);
     expect(() => hub.tune({ eventId: upcoming.id, candidateId: channels[0].candidateId })).toThrow("selection changed");
+  });
+});
+
+describe("Sports Hub recording scheduling", () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2027-10-02T12:00:00Z")); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function find(hub: SportsHubService, source: "iptv" | "jellyfin") {
+    hub.importSchedule(JSON.stringify({ events: [event] }));
+    const { channels } = await hub.find(event.id);
+    return { eventId: event.id, candidateId: channels.find(channel => channel.source === source)!.candidateId };
+  }
+
+  it("prefills a guide-confirmed IPTV broadcast and saves the edited times without tuning", async () => {
+    const { hub, iptv, recordings, playback } = setup();
+    iptv.schedule.mockResolvedValue({ programmes: [{ id: "sports-listing", ...programme("Alabama at Georgia"), description: "" }], fetchedAt: startUtc, stale: false });
+    const input = await find(hub, "iptv");
+    const plan = await hub.planRecording(input);
+    expect(plan).toMatchObject({ source: "iptv", guide: "matchup", startUtc, endUtc });
+    expect(plan).not.toHaveProperty("providerId");
+    const times = { startUtc, endUtc: "2027-10-02T23:00:00.000Z" };
+    await expect(hub.scheduleRecording({ ...input, draftId: plan.draftId, times })).resolves.toBe("scheduled");
+    expect(recordings.create).toHaveBeenCalledExactlyOnceWith({ ...times, providerId, channelId: "station", title: "Alabama vs. Georgia" });
+    expect(playback.startIptv).not.toHaveBeenCalled();
+  });
+
+  it("uses an editable kickoff estimate for stale IPTV guide data and rejects a replaced selection", async () => {
+    const { hub, iptv, recordings } = setup();
+    iptv.schedule.mockResolvedValue({ programmes: [], fetchedAt: startUtc, stale: true });
+    const input = await find(hub, "iptv");
+    const plan = await hub.planRecording(input);
+    expect(plan).toMatchObject({ guide: "estimate", startUtc: "2027-10-02T19:20:00.000Z", endUtc: "2027-10-02T23:30:00.000Z" });
+    hub.importSchedule(JSON.stringify({ events: [{ ...event, startUtc: endUtc }] }));
+    expect(() => hub.scheduleRecording({ ...input, draftId: plan.draftId, times: { startUtc, endUtc } })).toThrow("selection changed");
+    expect(recordings.create).not.toHaveBeenCalled();
+  });
+
+  it("shows the generic Jellyfin listing and creates only one timer for a submitted draft", async () => {
+    const { hub, jellyfin, setSession } = setup();
+    setSession(1);
+    jellyfin.getLiveTvChannelPrograms.mockResolvedValue([jellyfinListing]);
+    const input = await find(hub, "jellyfin");
+    const plan = await hub.planRecording(input);
+    expect(plan).toMatchObject({ source: "jellyfin", guide: "generic", programmeTitle: "College Football", startUtc, endUtc, alreadyScheduled: false });
+    const submit = { ...input, draftId: plan.draftId };
+    expect(await Promise.all([hub.scheduleRecording(submit), hub.scheduleRecording(submit)])).toEqual(["scheduled", "scheduled"]);
+    expect(jellyfin.createLiveTvRecording).toHaveBeenCalledExactlyOnceWith("game-programme", false);
+  });
+
+  it("refuses conflicting Jellyfin listings and changes between preview and confirmation", async () => {
+    const { hub, jellyfin, setSession } = setup();
+    setSession(1);
+    const input = await find(hub, "jellyfin");
+    const conflicting = { ...jellyfinListing, id: "another-game", name: "Auburn at LSU" };
+    jellyfin.getLiveTvChannelPrograms.mockResolvedValue([conflicting]);
+    await expect(hub.planRecording(input)).rejects.toMatchObject({ code: "SPORTS_RECORDING_NO_PROGRAMME" });
+    jellyfin.getLiveTvChannelPrograms.mockResolvedValue([jellyfinListing]);
+    const plan = await hub.planRecording(input);
+    jellyfin.getLiveTvChannelPrograms.mockResolvedValue([conflicting]);
+    await expect(hub.scheduleRecording({ ...input, draftId: plan.draftId })).rejects.toMatchObject({ code: "SPORTS_RECORDING_GUIDE_CHANGED" });
+    expect(jellyfin.createLiveTvRecording).not.toHaveBeenCalled();
+  });
+
+  it("uses an existing Jellyfin timer and rejects a draft after switching profiles", async () => {
+    const { hub, jellyfin, setSession } = setup();
+    setSession(1);
+    jellyfin.getLiveTvChannelPrograms.mockResolvedValue([{ ...jellyfinListing, timerId: "existing" }]);
+    const input = await find(hub, "jellyfin");
+    const plan = await hub.planRecording(input);
+    expect(plan.alreadyScheduled).toBe(true);
+    await expect(hub.scheduleRecording({ ...input, draftId: plan.draftId })).resolves.toBe("already-scheduled");
+    setSession(2);
+    expect(() => hub.scheduleRecording({ ...input, draftId: plan.draftId })).toThrow("selection changed");
+    expect(jellyfin.createLiveTvRecording).not.toHaveBeenCalled();
   });
 });

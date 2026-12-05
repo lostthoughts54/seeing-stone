@@ -316,7 +316,12 @@ const playerSyncBadge = byId<HTMLElement>("playerSyncBadge");
 const playerFrameStatus = byId<HTMLElement>("playerFrameStatus");
 const playerPhaseLabel = byId<HTMLElement>("playerPhaseLabel");
 const playerControls = byId<HTMLElement>("playerControls");
+const playerControlRow = byId<HTMLElement>("playerControlRow");
 const playerLiveControls = byId<HTMLElement>("playerLiveControls");
+const playerLiveTransport = byId<HTMLElement>("playerLiveTransport");
+const playerVolumeGroup = byId<HTMLElement>("playerVolumeGroup");
+const playerTransportGroup = byId<HTMLElement>("playerTransportGroup");
+const playerOptionsGroup = byId<HTMLElement>("playerOptionsGroup");
 const playerPreviousChannelButton = byId<HTMLButtonElement>("playerPreviousChannelButton");
 const playerGoLiveButton = byId<HTMLButtonElement>("playerGoLiveButton");
 const playerRecordLiveButton = byId<HTMLButtonElement>("playerRecordLiveButton");
@@ -666,8 +671,14 @@ const CATALOG_REFRESH_INTERVAL_MS = 60_000;
 
 document.title = BRANDING.productName;
 
-function syncPlayerControlsPlacement(fullscreen = playerView.dataset.fullscreen === "true"): void {
-  const overlay = fullscreen && playerAdapterPreference?.active === "libmpv";
+function syncPlayerControlsPlacement(
+  fullscreen = playerView.dataset.fullscreen === "true",
+  livePlayback = isLivePlayerPlayback(),
+): void {
+  const supportsOverlay = playerAdapterPreference?.active === "libmpv";
+  const overlay = fullscreen && supportsOverlay;
+  const liveOverlay = !fullscreen && supportsOverlay && livePlayback;
+  const focused = document.activeElement;
   playerView.dataset.controlsOverlay = String(overlay);
   if (overlay && playerControls.parentElement !== playerFrame) {
     playerFrame.append(playerControls);
@@ -675,6 +686,20 @@ function syncPlayerControlsPlacement(fullscreen = playerView.dataset.fullscreen 
   } else if (!overlay && playerControls.parentElement !== playerCenter) {
     playerFrame.insertAdjacentElement("afterend", playerControls);
     schedulePlayerViewportSettled();
+  }
+  if (liveOverlay !== !playerLiveTransport.hidden) {
+    if (liveOverlay) {
+      playerLiveTransport.append(playerVolumeGroup, playerTransportGroup);
+      playerLiveControls.append(playerOptionsGroup);
+    } else {
+      playerControlRow.append(playerVolumeGroup, playerTransportGroup, playerOptionsGroup);
+    }
+    playerLiveTransport.hidden = !liveOverlay;
+    playerControlRow.classList.toggle("is-hidden", liveOverlay);
+    markPlayerActivity();
+  }
+  if (focused instanceof HTMLElement && document.activeElement !== focused && playerView.contains(focused)) {
+    focused.focus({ preventScroll: true });
   }
 }
 
@@ -1869,8 +1894,7 @@ function togglePlayerMiniGuide(): void {
     iptvMiniGuide.open(channel);
     return;
   }
-  const livePlayback = state.playbackItem?.type === "TvChannel" || playbackForPlayer()?.contentKind === "live-tv";
-  if (!livePlayback) { showToast("Mini Guide is available while watching Live TV."); return; }
+  if (!isLivePlayerPlayback()) { showToast("Mini Guide is available while watching Live TV."); return; }
   if (!playerMiniGuide.classList.contains("is-hidden")) { closePlayerMiniGuide(true); return; }
   const open = (): void => {
     const channels = state.liveTvGuide?.channels || [];
@@ -5487,6 +5511,10 @@ function playbackForPlayer(): PlaybackState | null {
   return null;
 }
 
+function isLivePlayerPlayback(playback = playbackForPlayer()): boolean {
+  return state.playbackItem?.type === "TvChannel" || playback?.contentKind === "live-tv";
+}
+
 function playbackSourceKind(): PlaybackSourceKind | null {
   return playbackForPlayer()?.diagnostics?.sourceKind || state.playbackSourceKind;
 }
@@ -5993,7 +6021,7 @@ function renderPlayerState(forceStructure = false): void {
   setTone(playerFrameStatus, phase.tone);
   playerFrameStatus.classList.toggle("is-active", phase.active);
 
-  const livePlayback = state.playbackItem?.type === "TvChannel" || playback?.contentKind === "live-tv";
+  const livePlayback = isLivePlayerPlayback(playback);
   const { start, end, seekEnd } = playerTimelineBounds(playback);
   const positionTicks = playback?.positionTicks || 0;
   const behindLive = livePlayback && end - positionTicks >= 3 * TICKS_PER_SECOND;
@@ -6059,14 +6087,14 @@ function renderPlayerState(forceStructure = false): void {
   const wasFullscreen = playerView.dataset.fullscreen === "true";
   const isFullscreen = Boolean(playback?.fullscreen);
   playerView.dataset.fullscreen = String(isFullscreen);
-  syncPlayerControlsPlacement(isFullscreen);
+  syncPlayerControlsPlacement(isFullscreen, livePlayback);
   if (wasFullscreen !== isFullscreen) {
     closePlayerSettings(false);
     setPlayerControlsIdle(false);
     schedulePlayerViewportSettled();
     if (isFullscreen) markPlayerActivity();
   }
-  if (isFullscreen) {
+  if (isFullscreen || !playerLiveTransport.hidden) {
     if (paused || playback?.phase !== "playing") keepPlayerControlsVisible();
     else if (!playerControlsTimer && !playerView.classList.contains("is-controls-idle")) armPlayerControlsTimer();
   }
@@ -6522,7 +6550,7 @@ function togglePlayerSettings(): void {
 function setPlayerControlsIdle(idle: boolean): void {
   const changed = playerView.classList.contains("is-controls-idle") !== idle;
   playerView.classList.toggle("is-controls-idle", idle);
-  if (changed) schedulePlayerViewportSettled();
+  if (changed && playerView.dataset.fullscreen === "true") schedulePlayerViewportSettled();
 }
 
 function keepPlayerControlsVisible(): void {
@@ -6536,7 +6564,8 @@ function armPlayerControlsTimer(): void {
   playerControlsTimer = setTimeout(() => {
     playerControlsTimer = null;
     const playback = playbackForPlayer();
-    if (playback?.fullscreen && playback.phase === "playing" && playback.paused === false
+    if (playback && (playback.fullscreen || !playerLiveTransport.hidden)
+      && playback.phase === "playing" && playback.paused === false
       && !playerControls.contains(document.activeElement)
       && document.activeElement !== playerSegmentSkipButton
       && playerMiniGuide.classList.contains("is-hidden")
@@ -6547,13 +6576,19 @@ function armPlayerControlsTimer(): void {
 }
 
 function markPlayerActivity(): void {
-  setPlayerControlsIdle(false);
   const playback = playbackForPlayer();
-  if (!playback?.fullscreen || playback.phase !== "playing" || playback.paused !== false) {
+  if (!(playback?.fullscreen || !playerLiveTransport.hidden) || playback?.phase !== "playing" || playback.paused !== false) {
     keepPlayerControlsVisible();
     return;
   }
+  setPlayerControlsIdle(false);
   armPlayerControlsTimer();
+}
+
+function focusPlayerPlayback(): void {
+  if (playerLiveTransport.hidden) playerPlayPauseButton.focus();
+  else playerFrame.focus({ preventScroll: true });
+  markPlayerActivity();
 }
 
 function applySoloDiagnostics(snapshot: SoloSessionDiagnostics, expectedPlaybackId = state.playbackId): void {
@@ -6726,8 +6761,7 @@ async function startPresentedPlayback(presentation: PlaybackPresentation): Promi
   if (resolved.notice) showToast(resolved.notice);
   renderPlayerState();
   void refreshSoloDiagnostics(true);
-  playerPlayPauseButton.focus();
-  markPlayerActivity();
+  focusPlayerPlayback();
   if (state.currentRoute === "watch-parties") renderWatchParties();
 }
 
@@ -6793,8 +6827,7 @@ async function presentExternallyStartedPlayback(playback: PlaybackState): Promis
   }
   if (requestId !== state.playbackRequestId || state.playbackId !== expectedPlaybackId) return;
   void refreshSoloDiagnostics(true);
-  playerPlayPauseButton.focus();
-  markPlayerActivity();
+  focusPlayerPlayback();
 }
 
 async function playDownloadedItem(download: DownloadSummary): Promise<void> {
@@ -8048,6 +8081,7 @@ playerView.addEventListener("pointermove", markPlayerActivity);
 playerView.addEventListener("click", markPlayerActivity);
 playerView.addEventListener("focusin", markPlayerActivity);
 playerControls.addEventListener("focusout", () => queueMicrotask(markPlayerActivity));
+playerLiveTransport.addEventListener("focusout", () => queueMicrotask(markPlayerActivity));
 window.addEventListener("pointermove", () => {
   if (!playerView.classList.contains("is-hidden") && playbackForPlayer()?.fullscreen) markPlayerActivity();
 }, { capture: true, passive: true });
@@ -8251,10 +8285,11 @@ window.iptv.onRecordingChanged((update) => {
   renderPlayerState();
   if (outcome === "recording") showToast(`Recording “${fileName}”.`);
   else if (outcome === "saved") showToast(`Saved “${fileName}”.`);
-  else showToast(`The IPTV recording ended early. Check “${fileName}” for the captured portion.`);
+  else showToast(`The IPTV recording has gaps. Check “${fileName}” and any additional parts in its folder.`);
 });
 const iptvMiniGuide = mountIptvMiniGuide(playerMiniGuide, item => { closePlayerMiniGuide(); iptvPanel.watch(item); }, () => closePlayerMiniGuide(true));
 const sportsPanel = mountSportsHub({
+  view: byId<HTMLElement>("sportsView"),
   file: byId<HTMLInputElement>("sportsScheduleInput"),
   example: byId<HTMLElement>("sportsScheduleExample"),
   status: byId<HTMLElement>("sportsStatus"),

@@ -156,9 +156,15 @@ function state(overrides: Partial<PlaybackState> = {}): PlaybackState {
   };
 }
 
+export interface IptvRecordingSource {
+  stream: IptvStream;
+  identity: IptvPlayableIdentity;
+  release(): void;
+}
+
 export class PlaybackSessionService {
   private current: PlaybackRecord | null = null;
-  private iptvRecording: { stream: IptvStream; identity: IptvPlayableIdentity } | null = null;
+  private iptvRecording: { stream: Promise<IptvStream>; identity: IptvPlayableIdentity } | null = null;
   private revision = 0;
   private resolution: AbortController | null = null;
   private state: PlaybackState = state();
@@ -183,18 +189,52 @@ export class PlaybackSessionService {
     }
   }
 
-  retainIptvRecording(playbackId: string): { stream: IptvStream; identity: IptvPlayableIdentity; release(): void } | null {
+  retainIptvRecording(playbackId: string): IptvRecordingSource | null {
     const stream = this.current?.id === playbackId ? this.current.iptvStream : null;
     const identity = this.state.iptvIdentity;
     if (!stream || identity?.contentType !== "live" || this.iptvRecording) return null;
     const release = stream.retain();
     if (!release) return null;
-    const recording = { stream, identity };
+    const recording = { stream: Promise.resolve(stream), identity };
     this.iptvRecording = recording;
     return { stream, identity, release: () => {
       if (this.iptvRecording === recording) this.iptvRecording = null;
       release();
     } };
+  }
+
+  async tuneIptvRecording(identity: IptvPlayableIdentity, signal: AbortSignal, freeTuner: () => Promise<void>): Promise<IptvRecordingSource> {
+    if (!this.iptv) throw new AppError("IPTV_UNAVAILABLE", "IPTV playback is unavailable.", 503);
+    if (this.iptvRecording) throw new AppError("IPTV_RECORDING_ACTIVE", "The IPTV tuner is already recording.", 409);
+    const iptv = this.iptv;
+    let release: (() => void) | null = null;
+    const recording = { identity, stream: Promise.resolve().then(async () => {
+      signal.throwIfAborted();
+      await freeTuner();
+      signal.throwIfAborted();
+      const current = this.current?.iptvStream;
+      const playing = this.state.iptvIdentity;
+      if (current && playing?.contentType === "live" && playing.providerId === identity.providerId && playing.itemId === identity.itemId) {
+        release = current.retain();
+        if (release) return current;
+      }
+      const stream = await iptv.resolveStream(identity, signal);
+      release = () => stream.close();
+      return stream;
+    }) };
+    this.iptvRecording = recording;
+    const free = () => {
+      if (this.iptvRecording === recording) this.iptvRecording = null;
+      release?.();
+    };
+    try {
+      const stream = await recording.stream;
+      signal.throwIfAborted();
+      return { stream, identity, release: free };
+    } catch (error) {
+      free();
+      throw error;
+    }
   }
 
   async start(
@@ -214,10 +254,13 @@ export class PlaybackSessionService {
       if (!this.iptv) throw new AppError("IPTV_UNAVAILABLE", "IPTV playback is unavailable.", 503);
       this.assertIptvTuneAvailable(options.iptvIdentity);
       const controller = new AbortController(); this.resolution = controller;
-      const recordingStream = this.iptvRecording?.stream;
-      const retained = recordingStream?.retain();
-      const stream = recordingStream && retained ? recordingStream : await this.iptv.resolveStream(options.iptvIdentity, controller.signal);
-      const releaseIptvStream = retained ?? (() => stream.close());
+      const independent = this.iptvRecording ? null : await this.iptv.resolveStream(options.iptvIdentity, controller.signal);
+      const recording = this.iptvRecording;
+      if (recording) independent?.close();
+      this.assertIptvTuneAvailable(options.iptvIdentity);
+      const stream = recording ? await recording.stream : independent!;
+      const releaseIptvStream = recording ? stream.retain() : () => stream.close();
+      if (!releaseIptvStream) throw new AppError("PLAYBACK_CANCELLED", "The IPTV tuner was released.");
       if (revision !== this.revision) { releaseIptvStream(); throw new AppError("PLAYBACK_CANCELLED", "Playback was cancelled."); }
       const id = randomUUID();
       const contentKind = options.iptvIdentity.contentType === "live" ? "live-tv" : "on-demand";

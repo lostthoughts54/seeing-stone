@@ -2,7 +2,7 @@
     "schemaVersion":  1,
     "status":  "built-not-render-approved",
     "target":  "x86_64-pc-windows-gnu-ucrt",
-    "sourceLockSha256":  "83d6533bf0e841c645a3f16a3ae2e81f2c93a68cf95dd0ba99fe716b6e060e36",
+    "sourceLockSha256":  "dad90ccc6ef9f1c7d7fa68b63f891509d144e51455b615817815f96ee9f0fc47",
     "libraryFilename":  "libmpv-2.dll",
     "clientApiVersion":  "2.5",
     "requiredSymbols":  [

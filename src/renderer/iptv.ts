@@ -3,6 +3,7 @@ import "./iptv.css";
 import { IptvChannelHistory, sameChannel } from "./iptvChannelHistory";
 import { placeProgramInWindow, timeAxisLabels } from "./liveTvPresentation";
 import { restoreVisibleFocus } from "./focus";
+import { mountIptvRecordings } from "./iptvRecordings";
 
 export function mountIptv(
   play: (item: IptvCatalogueItem) => Promise<void>,
@@ -17,7 +18,7 @@ export function mountIptv(
   let visibilityGeneration = 0;
   panel.setAttribute("aria-labelledby", "iptvHeading");
   panel.innerHTML = `
-    <header class="iptv-header"><div><p class="eyebrow">Your providers</p><h1 id="iptvHeading">IPTV</h1><p data-role="summary" class="iptv-muted" role="status"></p></div><div class="iptv-provider-picker"><button type="button" data-action="stop-recording" hidden>Stop recording</button><select data-role="provider-select" aria-label="IPTV provider"></select><button type="button" data-action="providers" aria-expanded="false">Manage providers</button></div></header>
+    <header class="iptv-header"><div><p class="eyebrow">Your providers</p><h1 id="iptvHeading">IPTV</h1><p data-role="summary" class="iptv-muted" role="status"></p></div><div class="iptv-provider-picker"><button type="button" data-action="stop-recording" hidden>Stop recording</button><button type="button" data-action="recordings">Recordings</button><select data-role="provider-select" aria-label="IPTV provider"></select><button type="button" data-action="providers" aria-expanded="false">Manage providers</button></div></header>
     <div class="iptv-layout">
       <aside class="iptv-sidebar"><h2>Providers</h2><div data-role="providers"></div><button type="button" data-action="add">Add provider</button>
         <form data-role="setup" autocomplete="off">
@@ -102,6 +103,9 @@ export function mountIptv(
   let guideGeneration = 0;
   let guideObserver: IntersectionObserver | null = null;
   let nowTimer: ReturnType<typeof setInterval> | undefined;
+  const errorText = (error: unknown) => typeof error === "object" && error && "message" in error ? String(error.message) : "This request could not be completed. Please retry.";
+  const recordings = mountIptvRecordings(panel, errorText);
+  element<HTMLButtonElement>("[data-action=recordings]").addEventListener("click", () => recordings.showList());
   const timeLabel = (value: string | number) => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   function watch(item: IptvCatalogueItem): void {
     if (!canTune(item.identity)) return;
@@ -132,6 +136,16 @@ export function mountIptv(
     });
     return button;
   }
+  function scheduleButton(item: IptvCatalogueItem, programme?: import("../shared/iptv").IptvChannelSchedule["programmes"][number]): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "iptv-schedule";
+    button.textContent = programme ? "Record programme" : "Schedule";
+    button.title = programme ? `Schedule recording of ${programme.title}` : `Schedule recording on ${item.name}`;
+    button.setAttribute("aria-label", button.title);
+    button.addEventListener("click", () => recordings.schedule(item, programme));
+    return button;
+  }
   function programmeDetails(item: IptvCatalogueItem, programme: import("../shared/iptv").IptvChannelSchedule["programmes"][number], trigger: HTMLButtonElement): void {
     const details = element<HTMLElement>("[data-role=programme-details]"); details.replaceChildren(); details.hidden = false;
     const title = document.createElement("h3"); title.textContent = programme.title;
@@ -141,7 +155,9 @@ export function mountIptv(
     const closeDetails = () => { details.hidden = true; restoreVisibleFocus(trigger, element<HTMLButtonElement>("[data-action=guide]")); };
     const close = document.createElement("button"); close.type = "button"; close.textContent = "Close details"; close.addEventListener("click", closeDetails);
     details.onkeydown = event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeDetails(); } };
-    details.append(title, time, description, watchButton, close); close.focus();
+    details.append(title, time, description, watchButton);
+    if (Date.parse(programme.endUtc) > Date.now()) details.append(scheduleButton(item, programme));
+    details.append(close); close.focus();
   }
   function renderGuide(items: IptvCatalogueItem[]): void {
     const generation = guideGeneration;
@@ -186,11 +202,10 @@ export function mountIptv(
       const channel = document.createElement("button"); channel.type = "button"; channel.textContent = item.name; channel.title = `Watch ${item.name}`; channel.addEventListener("click", () => watch(item));
       const track = document.createElement("div"); track.className = "iptv-guide-track"; track.textContent = "Loading programme information…";
       const channelCell = document.createElement("div"); channelCell.className = "iptv-guide-channel";
-      channelCell.append(channel, favouriteButton(item));
+      channelCell.append(channel, scheduleButton(item), favouriteButton(item));
       row.append(channelCell, track); catalogue.append(row); pending.set(row, item); guideObserver.observe(row);
     }
   }
-  const errorText = (error: unknown) => typeof error === "object" && error && "message" in error ? String(error.message) : "This request could not be completed. Please retry.";
   const setRemoveArmed = (armed: boolean) => { removeArmed = armed; remove.textContent = armed ? "Confirm removal" : "Remove provider"; };
 
   function resetPage(): void { page = 0; cursors = [undefined]; nextCursor = null; request++; previous.disabled = true; next.disabled = true; retry.hidden = true; catalogue.scrollTop = 0; }
@@ -228,7 +243,7 @@ export function mountIptv(
       text.append(title, meta); row.append(icon, text); catalogue.append(row);
       if (type === "live") {
         const watchButton = document.createElement("button"); watchButton.type = "button"; watchButton.className = "iptv-watch"; watchButton.textContent = "Watch live";
-        watchButton.addEventListener("click", () => watch(item)); row.append(watchButton, favouriteButton(item));
+        watchButton.addEventListener("click", () => watch(item)); row.append(watchButton, scheduleButton(item), favouriteButton(item));
         row.classList.add("is-playable"); row.addEventListener("click", (event) => { if (!(event.target as HTMLElement).closest("button")) watch(item); });
         const now = document.createElement("p"); now.className = "iptv-now-playing"; now.textContent = "Checking programme guide…"; text.append(now);
         nowRows.push({ row, label: now, item });
@@ -509,6 +524,7 @@ export function mountIptv(
       if (selected) { if (!categoryGroups.length) void loadGroups(); void loadPage(); }
       return;
     }
+    recordings.close();
     clearInterval(nowTimer);
     guideGeneration++; guideObserver?.disconnect();
     clearTimeout(poll); clearTimeout(searchTimer); request++; groupRequest++;

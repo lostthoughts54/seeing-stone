@@ -1572,8 +1572,10 @@ export class JellyfinApi {
   }
 
   async createLiveTvRecording(programId: string, series: boolean, options: LiveTvScheduleOptions = {}): Promise<void> {
+    const revision = this.sessionRevision;
     const endpoint = series ? "/LiveTv/SeriesTimers" : "/LiveTv/Timers";
     const defaults = asRecord(await this.request("/LiveTv/Timers/Defaults", { ProgramId: programId }));
+    if (this.sessionRevision !== revision) throw new AppError("SESSION_CHANGED", "The Jellyfin session changed.", 409);
     const body = this.mergeTimerOptions({ ...defaults, ProgramId: programId }, options);
     await this.request(endpoint, {}, { method: "POST", body: JSON.stringify(body) });
   }

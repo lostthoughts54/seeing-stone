@@ -9,6 +9,7 @@ import {
   dialog,
   type BrowserWindow,
   ipcMain,
+  powerSaveBlocker,
   sharedTexture,
   shell,
 } from "electron";
@@ -82,6 +83,7 @@ import { featureIpc } from "../shared/playerFeatures";
 import { IptvProviderStore } from "./services/iptvProviderStore";
 import { IptvService } from "./services/iptvService";
 import { IptvRecordingService } from "./services/iptvRecording";
+import { IptvRecordingScheduleService } from "./services/iptvRecordingSchedule";
 import { PlaybackProxy } from "./services/playbackProxy";
 import { IPTV_RECORDING_CHANGED } from "../shared/iptv";
 import { SportsScheduleService, SportsScheduleStore } from "./services/sportsSchedule";
@@ -113,6 +115,7 @@ let activeYouTubeRooms: YouTubeRoomService | null = null;
 let activePlayerFeatures: PlayerFeaturesService | null = null;
 let activeIptv: IptvService | null = null;
 let activeIptvRecording: IptvRecordingService | null = null;
+let activeIptvRecordingSchedule: IptvRecordingScheduleService | null = null;
 let persistenceClosing = false;
 let shutdownPromise: Promise<void> | null = null;
 let shuttingDown = false;
@@ -152,7 +155,8 @@ function shutdownApplication(): Promise<void> {
   const stopPlayback = Promise.all([stopSyncPlay, stopFeatures]).then(() => playback?.clear().catch(() => undefined));
   const stopSynchronization = stopPlayback.then(() => activeSynchronization?.shutdown().catch(() => undefined));
   const stopCompanion = companion ? companion.shutdown().catch(() => undefined) : Promise.resolve();
-  const stopIptv = Promise.resolve(activeIptvRecording?.stop()).catch(() => undefined)
+  const stopIptv = Promise.resolve(activeIptvRecordingSchedule?.shutdown()).catch(() => undefined)
+    .then(() => activeIptvRecording?.stop().catch(() => undefined))
     .then(() => activeIptv?.shutdown().catch(() => undefined));
   shutdownPromise = Promise.all([stopDownloads, stopSynchronization, stopYouTube, stopCompanion, stopIptv]).then(() => activePersistence?.close()).finally(() => {
     videoHost?.destroy();
@@ -405,6 +409,28 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
     recordPlayerEngineStatus,
     !packagedProduction,
   );
+  activeIptvRecordingSchedule = new IptvRecordingScheduleService(
+    join(app.getPath("userData"), "iptv-recording-schedules.json"),
+    join(app.getPath("videos"), "Seeing Stone Recordings"),
+    {
+      assertAvailable: () => activeIptvRecording!.assertAvailable(),
+      recordScheduled: async (capture) => {
+        const blocker = powerSaveBlocker.start("prevent-app-suspension");
+        try { return await activeIptvRecording!.recordScheduled(capture); }
+        finally { powerSaveBlocker.stop(blocker); }
+      },
+    },
+    (providerId, channelId) => activeIptv!.recordingChannelName(providerId, channelId),
+    async (identity) => {
+      const playing = playback.getState();
+      const other = playing.iptvIdentity;
+      if (playing.playbackId && other && (other.contentType !== "live" || other.providerId !== identity.providerId || other.itemId !== identity.itemId)) {
+        await playback.stop(playing.playbackId, "stopped", { origin: "local-user" });
+      }
+    },
+    (path) => shell.openPath(path),
+    () => logger.warn("Could not update scheduled IPTV recordings."),
+  );
   recordPlayerEngineStatus();
   const soloSessionDiagnostics = new SoloSessionDiagnosticsService(api, playback, persistence);
   const playbackCatalog = persistence;
@@ -629,8 +655,10 @@ if (ownsSingleInstance) app.whenReady().then(async () => {
     rtxVideo,
     sportsSchedule,
     activeIptvRecording,
+    activeIptvRecordingSchedule,
   );
   await mainWindow.loadURL(APP_URL);
+  activeIptvRecordingSchedule.start();
   if (process.argv.includes("--open-iptv") || process.argv.includes("--iptv-beta")) {
     await mainWindow.webContents.executeJavaScript("document.getElementById('loginIptvButton')?.click()");
   }
