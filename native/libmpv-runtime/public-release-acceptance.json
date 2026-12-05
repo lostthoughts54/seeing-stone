@@ -1,21 +1,23 @@
 {
   "schemaVersion": 1,
   "result": "waived",
-  "release": "0.7.6",
-  "packagedArtifactSha256": "1100bbad6f016554ca95710f424f24b6a6cf4971b5d759601a037f9e66bd3cd9",
-  "inventorySha256": "24b77c96c31736514402cc4e0510fb52faf0952586c04640c679b86ad38ed1aa",
-  "correspondingSourceSha256": "24b3583a3891a985c8be04b4d04c34745d577ba11c2a013194e85195ec436283",
-  "waiverReason": "The owner directed publication of the unsigned 0.7.6 build after being told that a disposable clean Windows guest was unavailable. Fresh install, playback, and uninstall acceptance was deferred.",
+  "release": "0.7.7",
+  "packagedArtifactSha256": "ec62e7212e3d176107c3b39d44eed75cf268d5235aa894c72320841e2becba6f",
+  "inventorySha256": "0131924dd311c7a65bd0a514e50c2aa5b3fff8a01188db9aeb9391ce21aa2ae7",
+  "correspondingSourceSha256": "3b827fec50f76b6541dff311b6699f9a8314b52c135832f372a97035dc954d7e",
+  "waiverReason": "The release owner authorized publication of the unsigned 0.7.7 installer. A disposable Windows test machine was unavailable, so clean-machine installation, playback, and uninstall acceptance was deferred.",
   "authorizedBy": "release owner",
-  "authorization": "User response on 2026-12-04 to the release-specific approval request: finish the publishing",
-  "waivedAtUtc": "2026-12-04T22:13:57.130Z",
+  "authorization": "User response on 2026-12-05 to the release-specific approval request: do it",
+  "waivedAtUtc": "2026-12-05T15:33:50.253Z",
   "verification": {
-    "unitTests": 764,
+    "typecheck": "passed",
+    "unitTests": 776,
     "coreTests": 54,
     "electronChecks": 28,
     "updaterScenarios": 10,
-    "package": "verification-only passed",
-    "productionPlayback": "one-stream DVR and RTX passed",
-    "correspondingSource": "verified"
+    "package": "verification-only passed; installer is unsigned",
+    "productionPlayback": "one-stream IPTV manual DVR acceptance passed with the production libmpv runtime",
+    "correspondingSource": "redistribution validation passed and 510 source files matched the merged Git tree",
+    "releaseSourceCommit": "beddf61816e6d5b526bc2652cb154fdc3784e8cb"
   }
 }
